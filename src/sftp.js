@@ -80,15 +80,20 @@
     focused = "local",
     activeWorkers = 0,
     searchTimer,
+    autoRefreshTimer,
+    autoRefreshGeneration = 0,
     nativeUnlisten;
   const contexts = new Map(),
-    tasks = [];
+    tasks = [],
+    refreshIntervals = [0, 5, 10, 30, 60];
   function prefs() {
     const p = T.s.sftp || (T.s.sftp = {});
+    const interval = Number(p.autoRefreshSeconds);
     return Object.assign(p, {
       layout: p.layout || "auto",
       pathMode: p.pathMode || "remember",
       concurrency: Math.min(10, Math.max(1, Math.trunc(Number(p.concurrency) || 4))),
+      autoRefreshSeconds: refreshIntervals.includes(interval) ? interval : 0,
       bookmarks: Array.isArray(p.bookmarks) ? p.bookmarks : [],
       paths: p.paths || {},
       history: Array.isArray(p.history) ? p.history : [],
@@ -231,6 +236,7 @@
     c.pendingCwd = null;
     if (refresh || remote.needsLoad || (cwd && cwd !== displayedOrRequestedPath(remote)))
       loads.push(load(c, "remote", cwd || remote.path));
+    resetAutoRefresh();
     return Promise.all(loads);
   }
   function layout() {
@@ -248,6 +254,11 @@
         root.dataset.layout === "single"
           ? ""
           : `0 0 calc(${current.ratio * 100}% - 4px)`;
+  }
+  function directoryEntries(entries) {
+    return (Array.isArray(entries) ? entries : [])
+      .filter((entry) => entry.name !== "." && entry.name !== "..")
+      .map((entry) => ({ ...entry, modified: entry.modified ?? entry.mtime ?? 0 }));
   }
   async function load(c, side, path, remember = true) {
     const p = c[side],
@@ -277,9 +288,7 @@
         p.home = home;
       }
       p.path = canonical;
-      p.entries = (Array.isArray(entries) ? entries : [])
-        .filter((e) => e.name !== "." && e.name !== "..")
-        .map((e) => ({ ...e, modified: e.modified ?? e.mtime ?? 0 }));
+      p.entries = directoryEntries(entries);
       if (remember && p.history[p.historyIndex] !== canonical) {
         p.history = p.history.slice(0, p.historyIndex + 1);
         p.history.push(canonical);
@@ -309,6 +318,50 @@
         }
       }
     }
+  }
+  function sameEntry(a, b) {
+    return a.path === b.path && a.name === b.name && a.is_dir === b.is_dir &&
+      a.is_link === b.is_link && a.size === b.size && a.modified === b.modified &&
+      a.permissions === b.permissions;
+  }
+  async function refreshListing(c, side, isVisible) {
+    const p = c[side], { path, seq } = p;
+    if (!path || p.loading || p.needsLoad || p.error || p.refreshing) return;
+    p.refreshing = true;
+    let entries;
+    try {
+      entries = directoryEntries(await invoke(c, side, "list", { path }));
+    } catch {
+      // Keep the current listing if a scheduled read fails. Manual refresh reports errors.
+      return;
+    } finally {
+      p.refreshing = false;
+    }
+    if (!isVisible() || seq !== p.seq || (side === "local" && root.dataset.layout === "single")) return;
+    if (entries.length === p.entries.length && entries.every((entry, i) => sameEntry(entry, p.entries[i]))) return;
+    p.entries = entries;
+    const paths = new Set(entries.map((entry) => entry.path));
+    for (const selected of p.selected) if (!paths.has(selected)) p.selected.delete(selected);
+    if (!paths.has(p.anchor)) p.anchor = null;
+    const list = root.querySelector(`[data-side="${side}"] .sftp-list`);
+    const scrollTop = list.scrollTop;
+    renderList(side);
+    list.scrollTop = scrollTop;
+  }
+  function resetAutoRefresh() {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+    const generation = ++autoRefreshGeneration, c = current;
+    if (!c || !Panel.isOpen()) return;
+    const seconds = prefs().autoRefreshSeconds;
+    if (!seconds) return;
+    const isVisible = () => generation === autoRefreshGeneration && current === c &&
+      Panel.isOpen() && !document.hidden && !c.modal && !dragSelection && !root.querySelector(".drop-target");
+    autoRefreshTimer = setInterval(() => {
+      if (!isVisible()) return;
+      if (root.dataset.layout !== "single") refreshListing(c, "local", isVisible);
+      if (connected(c)) refreshListing(c, "remote", isVisible);
+    }, seconds * 1000);
   }
   function updateNav(side) {
     const p = current[side],
@@ -1509,13 +1562,18 @@
           )
           .join(
             "",
-          )}</select></label><label>传输并发 <input type="number" min="1" max="10" data-pref="concurrency" value="${p.concurrency}"></label><label><input type="checkbox" data-pref="showHidden"${p.showHidden ? " checked" : ""}> 显示隐藏文件</label><label><input type="checkbox" data-pref="zebra"${p.zebra ? " checked" : ""}> 列表斑马纹</label><p>界面颜色跟随主主题；传输通过 SFTP 执行。</p>`,
+          )}</select></label>
+        <label>自动刷新间隔 <select data-pref="autoRefreshSeconds">${refreshIntervals.map((seconds) =>
+          `<option value="${seconds}"${p.autoRefreshSeconds === seconds ? " selected" : ""}>${seconds ? `${seconds} 秒` : "关闭"}</option>`,
+        ).join("")}</select></label>
+        <label>传输并发 <input type="number" min="1" max="10" data-pref="concurrency" value="${p.concurrency}"></label><label><input type="checkbox" data-pref="showHidden"${p.showHidden ? " checked" : ""}> 显示隐藏文件</label><label><input type="checkbox" data-pref="zebra"${p.zebra ? " checked" : ""}> 列表斑马纹</label><p>界面颜色跟随主主题；传输通过 SFTP 执行。</p>`,
         [
           ["取消", null],
           [
             "保存",
             (el) => ({
               layout: el.querySelector('[data-pref="layout"]').value,
+              autoRefreshSeconds: Number(el.querySelector('[data-pref="autoRefreshSeconds"]').value),
               concurrency: Math.max(
                 1,
                 Math.min(
@@ -1535,6 +1593,7 @@
       Object.assign(p, result);
       save();
       if (current === c && Panel.isOpen()) renderShell();
+      resetAutoRefresh();
       pump();
     }
   }
@@ -1638,6 +1697,7 @@
         c.open = false;
       }
       if (root) root.hidden = true;
+      resetAutoRefresh();
       return true;
     },
     close() {
@@ -1663,7 +1723,10 @@
       root.replaceChildren();
       current = c;
       if (c?.open || c?.modal?.locked) showContext(c);
-      else root.hidden = true;
+      else {
+        root.hidden = true;
+        resetAutoRefresh();
+      }
     },
     onSessionClose(tab) {
       const c = contexts.get(tab.id);

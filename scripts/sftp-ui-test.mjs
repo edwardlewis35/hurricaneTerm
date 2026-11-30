@@ -20,6 +20,33 @@ async function until(fn, message) {
   for (let i = 0; i < 150; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 2)); }
   throw new Error(message || 'timed out');
 }
+function fakeWindowTimers(window) {
+  let now = 0, nextId = 0;
+  const pending = new Map();
+  const schedule = (callback, delay, args, repeat) => {
+    const id = --nextId;
+    const interval = Math.max(1, Number(delay) || 0);
+    pending.set(id, { callback, args, due: now + interval, repeat: repeat ? interval : 0 });
+    return id;
+  };
+  window.setTimeout = (callback, delay, ...args) => schedule(callback, delay, args, false);
+  window.setInterval = (callback, delay, ...args) => schedule(callback, delay, args, true);
+  window.clearTimeout = window.clearInterval = id => pending.delete(id);
+  return async duration => {
+    const end = now + duration;
+    for (;;) {
+      const next = [...pending].sort(([, a], [, b]) => a.due - b.due)[0];
+      if (!next || next[1].due > end) break;
+      const [id, timer] = next;
+      now = timer.due;
+      if (timer.repeat) timer.due += timer.repeat;
+      else pending.delete(id);
+      timer.callback(...timer.args);
+      await settle();
+    }
+    now = end;
+  };
+}
 const tab = (id, host, user = 'alice') => ({
   id, title: host || 'Local', session: host ? { protocol: 'ssh', host, user, port: 22 } : null,
   term: { options: {}, focus() {} }, fit: { fit() {} }, exited: false,
@@ -679,6 +706,80 @@ await scenario('P 已有文件传输偏好不被默认值覆盖', async h => {
   await until(() => h.transfers.size === 3, 'saved concurrency three did not start');
   equal('P4 已保存并发3实际限制为三项运行和两项等待', [h.P.tasks.filter(t => t.status === 'running').length, h.P.tasks.filter(t => t.status === 'queued').length], [3, 2]);
 }, { preferences: { showHidden: false, concurrency: 3 } });
+
+await scenario('Q 自动刷新设置与标签切换', async h => {
+  const advance = fakeWindowTimers(h.w);
+  const setting = () => h.q('[data-pref="autoRefreshSeconds"]');
+  const directoryReads = from => h.calls.slice(from).filter(([name]) => name === 'fs_list' || name === 'sftp_list');
+  await h.P.open(); await h.action(null, 'settings');
+  equal('Q1 自动刷新默认关闭，提供可选间隔', [setting()?.value, [...(setting()?.options || [])].map(option => option.value)], ['0', ['0', '5', '10', '30', '60']]);
+  await h.dialog('取消');
+  let before = h.calls.length;
+  await advance(60000);
+  check('Q2 默认关闭时不发起定时目录读取', directoryReads(before).length === 0);
+  await h.action(null, 'settings');
+  if (!setting()) return;
+  setting().value = '5'; await h.dialog('保存');
+  check('Q3 保存自动刷新间隔到文件管理配置', h.T.s.sftp.autoRefreshSeconds === 5 && h.persisted > 0);
+
+  await h.go('remote', '/home/alice/target');
+  const c = h.P.context, upload = c.local.entries.find(entry => entry.name === 'alpha.txt');
+  await h.P.enqueue(c, 'local', [upload], c, 'remote');
+  await until(() => h.transfers.size === 1);
+  const task = h.P.tasks.at(-1);
+  h.P.progress({ transferId: task.id, sessionId: 'ssh-a', done: 4, total: 14, status: 'running' });
+  h.clickRow('local', 'alpha.txt'); h.clickRow('local', 'beta.txt', { ctrlKey: true });
+  h.store('local').delete('/home/local/beta.txt');
+  h.put('local', null, '/home/local/local-added.txt', { content: 'new local' });
+  h.put('remote', 'ssh-a', '/home/alice/target/remote-added.txt', { content: 'new remote' });
+  let release;
+  h.setInterceptor((command, args) => command === 'sftp_list' && args.path === '/home/alice/target'
+    ? new Promise(resolve => { release = entries => resolve(entries); }) : null);
+  before = h.calls.length;
+  await advance(4999);
+  check('Q4 刷新间隔到期前不读取目录', directoryReads(before).length === 0);
+  await advance(1);
+  check('Q5 到期只后台列出当前本地和远程目录', h.calls.slice(before).map(([name]) => name).sort().join() === 'fs_list,sftp_list' &&
+    !h.q('#sftp-panel').textContent.includes('正在读取目录') && !!h.row('local', 'local-added.txt'));
+  if (!release) throw new Error('Expected timed remote directory request');
+  release(h.list('remote', 'ssh-a', '/home/alice/target')); h.setInterceptor(null); await settle();
+  check('Q6 新条目出现，保留仍在目录中的选中项', !!h.row('remote', 'remote-added.txt') &&
+    h.row('local', 'alpha.txt').getAttribute('aria-selected') === 'true' && !h.row('local', 'beta.txt') && c.local.selected.size === 1);
+  check('Q7 自动刷新不重启传输或重置进度', h.transfers.has(task.id) && task.done === 4 && task.status === 'running' &&
+    h.calls.filter(([name]) => name === 'sftp_transfer_start').length === 1);
+  const unchanged = h.row('remote', 'remote-added.txt');
+  await advance(5000);
+  check('Q8 目录内容不变时保留现有列表节点', h.row('remote', 'remote-added.txt') === unchanged);
+
+  await h.action(null, 'settings');
+  check('Q9 已保存间隔在重新打开设置后回显', setting().value === '5');
+  setting().value = '10'; await h.dialog('保存');
+  before = h.calls.length;
+  await advance(9999);
+  check('Q10 更改刷新间隔取消旧定时器', directoryReads(before).length === 0);
+  release = null;
+  h.setInterceptor((command, args) => command === 'sftp_list' && args.path === '/home/alice/target'
+    ? new Promise(resolve => { release = entries => resolve(entries); }) : null);
+  await advance(1); await advance(10000);
+  check('Q11 同一目录自动刷新尚未完成时不重叠请求', directoryReads(before).filter(([name]) => name === 'sftp_list').length === 1);
+  await h.go('remote', '/home/alice/docs');
+  release([{ name: 'stale.txt', path: '/home/alice/target/stale.txt' }]); h.setInterceptor(null); await settle();
+  check('Q12 迟到的自动刷新结果不覆盖已导航到的目录', c.remote.path === '/home/alice/docs' && !!h.row('remote', 'nested.txt') && !h.row('remote', 'stale.txt'));
+
+  await h.activate(tab('ssh-b', 'beta.example', 'bob'));
+  before = h.calls.length; await advance(10000);
+  check('Q13 切到未打开文件管理的标签后暂停刷新', !h.P.isOpen() && directoryReads(before).length === 0);
+  await h.P.open(); before = h.calls.length; await advance(10000);
+  equal('Q14 定时刷新只读取当前标签的远程目录', directoryReads(before).filter(([name]) => name === 'sftp_list').map(([, args]) => args.id), ['ssh-b']);
+  await h.action(null, 'close'); before = h.calls.length; await advance(10000);
+  check('Q15 关闭面板停止定时刷新', !h.P.isOpen() && directoryReads(before).length === 0);
+  await h.activate(c.tab); before = h.calls.length; await advance(10000);
+  equal('Q16 返回已打开的标签恢复定时刷新', directoryReads(before).filter(([name]) => name === 'sftp_list').map(([, args]) => args.id), ['ssh-a']);
+  await h.action(null, 'settings'); setting().value = '0'; await h.dialog('保存');
+  before = h.calls.length; await advance(60000);
+  check('Q17 保存关闭后当前仍可使用面板但停止定时器', h.T.s.sftp.autoRefreshSeconds === 0 && h.P.isOpen() && directoryReads(before).length === 0);
+  await h.finish(task.id);
+});
 
 await scenario('R 队列统计的响应式布局规则', async h => {
   await h.P.open();
