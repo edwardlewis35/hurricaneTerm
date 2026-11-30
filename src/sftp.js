@@ -136,6 +136,7 @@
       sort: "name",
       asc: true,
       loading: false,
+      needsLoad: true,
       error: null,
       seq: 0,
       anchor: null,
@@ -152,6 +153,7 @@
         key: contextKey(tab),
         local: newPane(remembered.local || null),
         remote: newPane(remembered.remote || "."),
+        pendingCwd: null,
         ratio: 0.5,
         open: false,
         viewGeneration: 0,
@@ -215,16 +217,21 @@
     renderQueue();
     if (current.modal) root.appendChild(current.modal.overlay);
   }
-  function showContext(c) {
+  const displayedOrRequestedPath = (pane) => pane.loading ? pane.requestedPath : pane.path;
+  function showContext(c, refresh = false) {
     if (window.Home) Home.hide();
     c.open = true;
     root.hidden = false;
     renderShell();
     Panel.focusDialog();
-    return Promise.all([
-      load(c, "local", c.local.path),
-      load(c, "remote", prefs().pathMode === "sync" && c.tab?.cwd ? c.tab.cwd : c.remote.path),
-    ]);
+    const loads = [];
+    if (refresh || c.local.needsLoad) loads.push(load(c, "local", c.local.path));
+    const remote = c.remote;
+    const cwd = prefs().pathMode === "sync" ? c.pendingCwd || (refresh && c.tab?.cwd) : null;
+    c.pendingCwd = null;
+    if (refresh || remote.needsLoad || (cwd && cwd !== displayedOrRequestedPath(remote)))
+      loads.push(load(c, "remote", cwd || remote.path));
+    return Promise.all(loads);
   }
   function layout() {
     if (!root || !current) return;
@@ -246,6 +253,8 @@
     const p = c[side],
       seq = ++p.seq;
     p.loading = true;
+    p.needsLoad = false;
+    p.requestedPath = path;
     p.error = null;
     p.selected.clear();
     p.anchor = null;
@@ -689,8 +698,10 @@
       prefs().pathMode = modes[(modes.indexOf(prefs().pathMode) + 1) % 3];
       save();
       renderShell();
-      if (prefs().pathMode === "sync" && current.tab?.cwd)
-        Panel.syncCwd(current.id, current.tab.cwd);
+      for (const c of contexts.values()) {
+        c.pendingCwd = null;
+        Panel.syncCwd(c.id, c.tab?.cwd);
+      }
       return;
     }
     if (action === "history") return historyDialog();
@@ -1615,7 +1626,7 @@
       if (window.Settings?.isOpen()) Settings.close();
       if (window.Profiles?.isOpen()) Profiles.close();
       current = c;
-      await showContext(c);
+      await showContext(c, true);
     },
     hide() {
       const c = current;
@@ -1675,28 +1686,37 @@
       c.tab = tab;
       c.key = contextKey(tab);
       c.viewGeneration++;
-      const p = c.remote;
+      const p = c.remote, live = connected(c);
       p.seq++; p.loading = false; p.entries = []; p.selected.clear(); p.home = null;
-      p.error = connected(c) ? null : "连接 SSH 会话后即可浏览远程目录";
-      invalidateTransfers(c, connected(c) ? nativeId(tab) : null);
+      p.needsLoad = live;
+      p.error = live ? null : "连接 SSH 会话后即可浏览远程目录";
+      if (!live) c.pendingCwd = null;
+      invalidateTransfers(c, live ? nativeId(tab) : null);
       if (current !== c || !this.isOpen()) return;
       cancelDrag();
       // Keep an open editor or conflict dialog intact, including unsaved text.
       if (!root.querySelector(".sftp-modal")) renderShell();
       else {
         renderList("remote");
-        root.querySelectorAll('[data-side="remote"] button, [data-side="remote"] input').forEach(el => { el.disabled = !connected(c); });
+        root.querySelectorAll('[data-side="remote"] button, [data-side="remote"] input').forEach(el => { el.disabled = !live; });
         updateNav("remote");
       }
-      if (connected(c)) load(c, "remote", p.path || ".", false);
+      if (live) {
+        const cwd = prefs().pathMode === "sync" ? c.pendingCwd || tab.cwd : null;
+        c.pendingCwd = null;
+        load(c, "remote", cwd || p.path || ".", false);
+      }
       renderQueue();
     },
     syncCwd(id, path) {
       const c = contexts.get(id);
       if (!c || prefs().pathMode !== "sync" || !path?.startsWith("/")) return;
-      if (c.remote.path !== path && current === c && this.isOpen())
-        load(c, "remote", path);
-      else c.remote.path = path;
+      if (current === c && this.isOpen()) {
+        c.pendingCwd = null;
+        if (path !== displayedOrRequestedPath(c.remote)) load(c, "remote", path);
+      } else {
+        c.pendingCwd = path;
+      }
     },
     progress(data) {
       try {

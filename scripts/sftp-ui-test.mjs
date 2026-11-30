@@ -262,7 +262,12 @@ await scenario('B 导航/书签/会话隔离', async h => {
   equal('B9 切回会话恢复其路径，记忆设置按连接隔离', [h.P.context.remote.path, h.T.s.sftp.paths['alice@alpha.example:22'].remote, h.T.s.sftp.paths['bob@beta.example:22'].remote], ['/home/alice/docs', '/home/alice/docs', '/srv/bob/empty']);
   await h.action(null, 'pathMode'); check('B10 路径模式由记忆切为跟随终端', h.T.s.sftp.pathMode === 'sync');
   h.P.syncCwd('ssh-a', '/home/alice/empty'); await settle(); check('B11 当前会话 cwd 同步目录', h.P.context.remote.path === '/home/alice/empty');
-  h.P.syncCwd('ssh-b', '/srv/bob/docs'); await h.activate(h.TM.tabs['ssh-b']); check('B12 后台会话 cwd 更新不串当前会话', h.P.context.remote.path === '/srv/bob/docs');
+  const beforeCwd = h.calls.length;
+  h.P.syncCwd('ssh-b', '/srv/bob/docs'); await settle();
+  check('B12 后台会话 cwd 变化不立即读取目录', h.calls.length === beforeCwd);
+  await h.activate(h.TM.tabs['ssh-b']);
+  check('B12b 切回后显示 cwd 对应文件，只读取远程目录一次', h.P.context.remote.path === '/srv/bob/docs' && !!h.row('remote', 'nested.txt') &&
+    h.calls.slice(beforeCwd).filter(([name]) => name.endsWith('_list')).map(([name]) => name).join() === 'sftp_list');
   equal('B13 POSIX 与 Windows 根路径处理', [h.P.parent('/'), h.P.parent('/home/alice'), h.P.parent('C:\\'), h.P.join('C:\\Users', 'a.txt', 'local')], ['/', '/home', 'C:\\', 'C:\\Users\\a.txt']);
 });
 
@@ -293,6 +298,36 @@ await scenario('B 同一台机器的标签独立打开文件管理和上传', as
   check('关闭标签 B 的文件管理后切回标签 A 恢复原面板和目录', h.P.isOpen() && h.P.context.id === first.id && h.P.context.remote.path === '/home/alice/target');
   await h.activate(second);
   check('重新选择标签 B 时仍保持关闭', !h.P.isOpen() && h.store('remote', second.ptyId).has('/home/alice/docs/beta.txt'));
+});
+
+await scenario('B 切换已打开的文件管理面板保留目录列表与传输', async h => {
+  const first = h.TM.activeTab(), second = tab('ssh-b', 'beta.example', 'bob');
+  await h.P.open(); await h.go('remote', '/home/alice/docs');
+  h.clickRow('remote', 'nested.txt');
+  await h.menu('local', 'alpha.txt', '上传到远程'); await until(() => h.transfers.size === 1);
+  const upload = h.P.tasks.at(-1);
+  h.P.progress({ transferId: upload.id, sessionId: upload.sessionId, done: 5, total: 14, status: 'running' });
+  await h.activate(second); await h.P.open();
+  h.clickRow('remote', 'beta.txt');
+
+  const directoryReads = () => h.calls.filter(([name]) => /^(fs|sftp)_(realpath|list)$/.test(name)).length;
+  const before = directoryReads();
+  const toFirst = h.activate(first);
+  check('切回 A 立即显示原目录及选中项', h.P.context.remote.path === '/home/alice/docs' && h.row('remote', 'nested.txt')?.getAttribute('aria-selected') === 'true');
+  await toFirst;
+  const toSecond = h.activate(second);
+  check('切回 B 立即显示自己的目录及选中项', h.P.context.remote.path === '/srv/bob' && h.row('remote', 'beta.txt')?.getAttribute('aria-selected') === 'true');
+  await toSecond;
+  equal('切换两个已打开的标签不重复读取本地和远程目录', directoryReads(), before);
+  check('切换标签后上传保持相同任务和进度', h.transfers.has(upload.id) && upload.status === 'running' && upload.done === 5 && h.calls.filter(([name]) => name === 'sftp_transfer_start').length === 1);
+
+  h.put('remote', second.id, '/srv/bob/external.txt', { content: 'created outside file manager' });
+  check('手动刷新前保留此前的远程文件列表', !h.row('remote', 'external.txt'));
+  const beforeRefresh = directoryReads();
+  await h.action('remote', 'refresh');
+  check('手动刷新仍会读取新文件列表', directoryReads() > beforeRefresh && !!h.row('remote', 'external.txt'));
+  await h.finish(upload.id); await h.activate(first);
+  check('后台上传完成后切回原标签能看到上传文件', !!h.row('remote', 'alpha.txt'));
 });
 
 await scenario('C 文件操作真实命令', async h => {
@@ -694,6 +729,19 @@ await scenario('S 重连后的原生ID与旧请求隔离', async h => {
   check('S10 用户确认重试才为新连接创建新的transferId', task.id !== oldTransferId && task.sessionId === 'ssh-a-generation-3' && h.transfers.get(task.id).args.id === 'ssh-a-generation-3');
   await h.finish(task.id);
   check('S11 重试成功并只写到新连接文件树', task.status === 'completed' && h.store('remote', 'ssh-a-generation-3').has('/home/alice/target/alpha.txt') && !h.store('remote', 'ssh-a-generation-2').has('/home/alice/target/alpha.txt'), JSON.stringify({status:task.status,target:task.target,error:task.error,newHas:h.store('remote', 'ssh-a-generation-3').has('/home/alice/target/alpha.txt'),oldHas:h.store('remote', 'ssh-a-generation-2').has('/home/alice/target/alpha.txt')}));
+
+  const other = tab('ssh-b', 'beta.example', 'bob');
+  await h.activate(other); await h.P.open();
+  const beforeReconnect = h.calls.length;
+  cloneRemote('ssh-a-generation-4');
+  h.put('remote', 'ssh-a-generation-4', '/home/alice/target/background-reconnect.txt', { content: 'background reconnected' });
+  machine.exited = true; machine.ptyId = null; h.P.onConnectionChange(machine);
+  machine.exited = false; machine.ptyId = 'ssh-a-generation-4'; h.P.onConnectionChange(machine); await settle();
+  await h.activate(machine);
+  const newConnectionReads = () => h.calls.filter(([command, args]) => command === 'sftp_list' && args.id === 'ssh-a-generation-4').length;
+  check('S12 切回后台重连的标签只读取新连接的远程目录', !!h.row('remote', 'background-reconnect.txt') && newConnectionReads() === 1 && !h.calls.slice(beforeReconnect).some(([name]) => name === 'fs_list'));
+  await h.activate(other); await h.activate(machine);
+  equal('S13 已读取的新连接目录不会因切换标签重复读取', newConnectionReads(), 1);
 });
 
 await scenario('T 断线不丢失编辑器未保存内容', async h => {
