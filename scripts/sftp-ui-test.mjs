@@ -255,7 +255,7 @@ await scenario('B 导航/书签/会话隔离', async h => {
   equal('B5 当前连接书签保存 canonical 路径与作用域', h.T.s.sftp.bookmarks.map(b => [b.name, b.path, b.scope, b.connection]), [['Alpha docs', '/home/alice/docs', 'connection', 'alice@alpha.example:22']]);
   await h.action('remote', 'home'); await h.action('remote', 'bookmarks'); h.q('[data-bookmark="0"]').click(); await settle();
   check('B6 书签点击实际导航', h.P.context.remote.path === '/home/alice/docs');
-  await h.activate(tab('ssh-b', 'beta.example', 'bob'));
+  await h.activate(tab('ssh-b', 'beta.example', 'bob')); await h.P.open();
   equal('B7 另一个 SSH 会话独立家目录与上下文', [h.P.context.id, h.P.context.remote.path], ['ssh-b', '/srv/bob']);
   await h.action('remote', 'bookmarks'); check('B8 连接专属书签不泄漏给另一个会话', !h.q('[data-bookmark]')); await h.dialog('关闭');
   await h.go('remote', '/srv/bob/empty'); await h.activate(h.TM.tabs['ssh-a']);
@@ -264,6 +264,35 @@ await scenario('B 导航/书签/会话隔离', async h => {
   h.P.syncCwd('ssh-a', '/home/alice/empty'); await settle(); check('B11 当前会话 cwd 同步目录', h.P.context.remote.path === '/home/alice/empty');
   h.P.syncCwd('ssh-b', '/srv/bob/docs'); await h.activate(h.TM.tabs['ssh-b']); check('B12 后台会话 cwd 更新不串当前会话', h.P.context.remote.path === '/srv/bob/docs');
   equal('B13 POSIX 与 Windows 根路径处理', [h.P.parent('/'), h.P.parent('/home/alice'), h.P.parent('C:\\'), h.P.join('C:\\Users', 'a.txt', 'local')], ['/', '/home', 'C:\\', 'C:\\Users\\a.txt']);
+});
+
+await scenario('B 同一台机器的标签独立打开文件管理和上传', async h => {
+  const first = h.TM.activeTab(), second = tab('ssh-b', first.session.host, first.session.user);
+  first.ptyId = 'ssh-first-native';
+  second.ptyId = 'ssh-second-native';
+  for (const [path, node] of h.store('remote', first.id)) {
+    h.store('remote', first.ptyId).set(path, { ...node });
+    h.store('remote', second.ptyId).set(path, { ...node });
+  }
+
+  await h.P.open(); await h.go('remote', '/home/alice/target');
+  await h.menu('local', 'alpha.txt', '上传到远程'); await until(() => h.transfers.size === 1);
+  const firstUpload = h.P.tasks.at(-1);
+  equal('同机标签 A 的上传使用自己的原生会话', h.transfers.get(firstUpload.id).args.id, first.ptyId);
+  await h.activate(second);
+  check('切到同机标签 B 时文件管理保持关闭且不读取 B 的远程目录', !h.P.isOpen() && h.q('#sftp-panel').hidden && !h.calls.some(([name, args]) => name === 'sftp_list' && args.id === second.ptyId));
+  await h.finish(firstUpload.id);
+  check('后台标签 A 完成上传后不会在标签 B 打开文件管理', !h.P.isOpen() && h.store('remote', first.ptyId).has('/home/alice/target/alpha.txt'));
+
+  await h.P.open(); await h.go('remote', '/home/alice/docs');
+  await h.menu('local', 'beta.txt', '上传到远程'); await until(() => h.transfers.size === 1);
+  const secondUpload = h.P.tasks.at(-1);
+  equal('同机标签 B 的上传使用自己的原生会话', h.transfers.get(secondUpload.id).args.id, second.ptyId);
+  await h.finish(secondUpload.id);
+  await h.action(null, 'close'); await h.activate(first);
+  check('关闭标签 B 的文件管理后切回标签 A 恢复原面板和目录', h.P.isOpen() && h.P.context.id === first.id && h.P.context.remote.path === '/home/alice/target');
+  await h.activate(second);
+  check('重新选择标签 B 时仍保持关闭', !h.P.isOpen() && h.store('remote', second.ptyId).has('/home/alice/docs/beta.txt'));
 });
 
 await scenario('C 文件操作真实命令', async h => {
@@ -307,10 +336,16 @@ await scenario('D 编辑与并发保存', async h => {
   h.confirmAnswers.push(true); h.q('[data-close]').click(); await settle(); check('D7 确认放弃后关闭编辑器', !h.q('.sftp-editor'));
   await h.menu('remote', 'binary.dat', '查看 / 编辑');
   check('D8 二进制读失败仅提示错误，不打开可编辑内容', !h.q('.sftp-editor') && h.toasts.some(t => /Binary files/.test(t.message)) && !h.calls.some(([c, a]) => c === 'sftp_write_file' && a.path.endsWith('/binary.dat')));
-  await h.menu('remote', 'alpha.txt', '查看 / 编辑'); await h.activate(tab('ssh-b', 'beta.example', 'bob'));
-  check('D9 切换终端期间打开的文件仍保留原会话内容', h.q('.sftp-editor textarea')?.value === 'second edit');
+  await h.menu('remote', 'alpha.txt', '查看 / 编辑');
+  h.q('.sftp-editor textarea').value = 'unsaved across tabs';
+  await h.activate(tab('ssh-b', 'beta.example', 'bob')); await h.P.open();
+  const otherEditor = h.q('.sftp-editor');
+  check('D9 另一标签的文件管理不显示后台会话的编辑器', h.P.context.id === 'ssh-b' && h.P.isOpen() && (!otherEditor || otherEditor.closest('[hidden]')));
+  await h.activate(h.TM.tabs['ssh-a']);
+  check('D10 切回原标签恢复编辑器与未保存的内容', h.P.context.id === 'ssh-a' && h.q('.sftp-editor textarea')?.value === 'unsaved across tabs');
+  h.confirmAnswers.push(true);
   h.q('[data-close]').click(); await settle();
-  check('D10 关闭旧会话编辑器后文件面板跟随已激活的新会话', h.P.context.id === 'ssh-b' && h.pane('remote').querySelector('.sftp-path').value === '/srv/bob');
+  check('D11 关闭编辑器仍留在原标签的文件管理', h.P.context.id === 'ssh-a' && h.P.isOpen() && !h.q('.sftp-editor'));
 });
 
 await scenario('E 传输队列/任务ID/控制', async h => {
@@ -380,6 +415,55 @@ await scenario('G 弹层不取消待确认传输', async h => {
   check('G4 打开设置不会无提示取消待确认的冲突传输', first.status !== 'cancelled', `task ${first.id}: ${first.status}`);
 });
 
+await scenario('G 后台上传冲突只在所属标签显示', async h => {
+  const first = h.TM.activeTab();
+  await h.P.open();
+  let release;
+  h.setInterceptor((command, args) => command === 'sftp_stat' && args.id === first.id && args.path === '/home/alice/alpha.txt'
+    ? new Promise(resolve => { release = () => resolve({ path: args.path, size: 14 }); })
+    : null);
+  await h.menu('local', 'alpha.txt', '上传到远程'); await until(() => !!release);
+  const upload = h.P.tasks.at(-1);
+  await h.activate(tab('ssh-b', first.session.host, first.session.user));
+  release(); await settle();
+  check('目标冲突在后台出现时不会打开当前标签的文件管理', !h.P.isOpen() && !h.transfers.has(upload.id));
+  await h.P.open();
+  const otherModal = h.q('.sftp-modal');
+  check('当前标签手动打开文件管理后也看不到后台上传的冲突', !otherModal || !!otherModal.closest('[hidden]'));
+  await h.go('remote', '/srv/bob/target');
+  await h.menu('local', 'beta.txt', '上传到远程');
+  const otherUpload = h.P.tasks.at(-1);
+  await until(() => h.transfers.has(otherUpload.id));
+  check('标签 B 的上传不用等待标签 A 的冲突处理', h.transfers.get(otherUpload.id).args.id === 'ssh-b');
+  await h.finish(otherUpload.id);
+  await h.activate(first);
+  await until(() => !!h.q('.sftp-modal') && !h.q('.sftp-modal').closest('[hidden]'));
+  check('切回所属标签后显示原上传任务的同名冲突', h.q('.sftp-modal').textContent.includes('alpha.txt'));
+  await h.dialog('覆盖'); await until(() => h.transfers.has(upload.id));
+  equal('确认后台上传的冲突后仍向原 SSH 会话传输', h.transfers.get(upload.id).args.id, first.id);
+  await h.finish(upload.id);
+}, { preferences: { concurrency: 2 } });
+
+await scenario('G 取消或关闭标签会清除该标签的待确认冲突', async h => {
+  const first = h.TM.activeTab(), second = tab('ssh-b', 'beta.example', 'bob');
+  await h.P.open();
+  await h.menu('local', 'alpha.txt', '上传到远程');
+  const upload = h.P.tasks.at(-1);
+  await until(() => !!h.q('.sftp-modal'));
+  await h.activate(second);
+  await h.P.control(upload, 'cancel');
+  await until(() => !upload.working);
+  await h.activate(first);
+  check('在其他标签取消后台冲突后，原标签不再保留提示', upload.status === 'cancelled' && !h.q('.sftp-modal'));
+
+  await h.P.retry(upload);
+  await until(() => !!h.q('.sftp-modal'));
+  await h.activate(second);
+  h.P.onSessionClose(first);
+  await until(() => !upload.working);
+  check('关闭后台标签会结束待确认任务并保持当前标签面板关闭', upload.status === 'failed' && !h.P.isOpen() && !h.transfers.has(upload.id));
+});
+
 await scenario('G 启动前暂停/取消', async h => {
   await h.P.open(); await h.menu('local', 'alpha.txt', '上传到远程'); await until(() => !!h.q('.sftp-modal')); const first = h.P.tasks[0];
   await h.P.control(first, 'pause'); await h.dialog('覆盖'); await settle();
@@ -402,6 +486,11 @@ await scenario('H 离线防护', async h => {
   check('H4 无 SSH API 传输失败且不产生远端原生命令', rejected && !h.calls.some(([c]) => c.startsWith('sftp_')));
 }, { active: tab('local-a', null) });
 
+await scenario('H 没有终端标签时仍可打开本地文件管理', async h => {
+  await h.P.open();
+  check('没有活动终端时可查看本地文件，远程操作禁用', h.P.isOpen() && !!h.row('local', 'alpha.txt') && h.pane('remote').querySelector('.sftp-path').disabled);
+}, { active: null });
+
 await scenario('I 异步目录 stale 防护', async h => {
   await h.P.open(); let release;
   h.setInterceptor((command, args) => command === 'sftp_list' && args.path === '/home/alice/docs' ? new Promise(resolve => { release = () => resolve(h.list('remote', 'ssh-a', args.path)); }) : null);
@@ -409,7 +498,7 @@ await scenario('I 异步目录 stale 防护', async h => {
   equal('I1 慢目录不能覆盖更晚的导航路径和条目', [h.P.context.remote.path, h.P.context.remote.entries.length], ['/home/alice/empty', 0]);
   h.setInterceptor(null); let releaseOld;
   h.setInterceptor((command, args) => command === 'sftp_list' && args.id === 'ssh-a' && args.path === '/home/alice/docs' ? new Promise(resolve => { releaseOld = () => resolve(h.list('remote', 'ssh-a', args.path)); }) : null);
-  const oldSession = h.go('remote', '/home/alice/docs'); await until(() => !!releaseOld); await h.activate(tab('ssh-b', 'beta.example', 'bob')); releaseOld(); await oldSession; await settle();
+  const oldSession = h.go('remote', '/home/alice/docs'); await until(() => !!releaseOld); await h.activate(tab('ssh-b', 'beta.example', 'bob')); await h.P.open(); releaseOld(); await oldSession; await settle();
   equal('I2 后台旧会话慢响应不能覆盖当前会话 DOM', [h.P.context.id, h.pane('remote').querySelector('.sftp-path').value], ['ssh-b', '/srv/bob']);
 });
 
@@ -484,7 +573,8 @@ await scenario('M 拖放取消与遮挡', async h => {
   start(); panel.dispatchEvent(new h.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check('M2 Escape只取消当前拖动，文件面板保持开启', h.P.isOpen() && !h.q('.sftp-drag-ghost') && h.P.tasks.length === 0);
   start(); await h.activate(tab('ssh-b', 'beta.example', 'bob')); h.pointer('pointerup', panel, { clientX: 90, clientY: 90 });
-  check('M3 切换会话取消旧拖动且不向新会话发送文件', h.P.context.id === 'ssh-b' && h.P.tasks.length === 0 && !h.q('.sftp-drag-ghost'));
+  check('M3 切换会话取消旧拖动且不向新会话发送文件', !h.P.isOpen() && h.P.tasks.length === 0 && !h.q('.sftp-drag-ghost'));
+  await h.P.open();
   start(); h.P.hide(); h.pointer('pointerup', panel, { clientX: 90, clientY: 90 });
   check('M4 隐藏工作区释放指针和浮层，不遗留传输', !panel.hasPointerCapture(1) && !h.q('.sftp-drag-ghost') && h.P.tasks.length === 0);
   await h.P.open(); start(); await h.go('local', '/home/local/docs'); h.pointer('pointermove', panel, { clientX: 91, clientY: 91 }); h.pointer('pointerup', panel, { clientX: 91, clientY: 91 });
@@ -517,6 +607,7 @@ await scenario('N 原生文件拖动坐标/去重/路径快照', async h => {
   await until(() => release); await h.go('remote', '/home/alice/docs'); await h.activate(tab('ssh-b', 'beta.example', 'bob')); release(); await pending;
   await until(() => h.transfers.size === 1); const captured = h.P.tasks.at(-1); await h.finish(captured.id);
   check('N6 stat慢响应期间导航/切换会话仍保持drop时的目录和SSH会话', captured.sessionId === 'ssh-a' && captured.target === '/home/alice/target/delayed.txt' && h.store('remote', 'ssh-a').has(captured.target) && !h.store('remote', 'ssh-b').has('/srv/bob/delayed.txt'));
+  await h.activate(h.TM.tabs['ssh-a']);
   let releaseClosed;
   h.setInterceptor((command, args) => command === 'fs_stat' && args.path === '/tmp/closed.txt' ? new Promise(resolve => { releaseClosed = () => resolve({ name: 'closed.txt', path: args.path, is_dir: false, size: 5 }); }) : null);
   const closing = h.nativeDrop(['/tmp/closed.txt'], 'remote'); await until(() => releaseClosed); h.P.hide(); await h.P.open(); releaseClosed(); await closing;

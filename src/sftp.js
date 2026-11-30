@@ -73,20 +73,16 @@
   };
   let root,
     current,
-    modalClose,
     clipboard,
     dragSelection,
     dragGhost,
     suppressDragClickUntil = 0,
-    dropGeneration = 0,
     focused = "local",
     activeWorkers = 0,
     searchTimer,
-    nativeUnlisten,
-    modalLocked = false;
+    nativeUnlisten;
   const contexts = new Map(),
     tasks = [];
-  let conflictChain = Promise.resolve();
   function prefs() {
     const p = T.s.sftp || (T.s.sftp = {});
     return Object.assign(p, {
@@ -120,6 +116,7 @@
     !!(tab && tab.session && tab.session.protocol === "ssh" && !tab.exited && !tab._closing &&
       (!T.term.isLive || T.term.isLive(tab)));
   const nativeId = (tab) => T.term.ptyId ? T.term.ptyId(tab) : tab?.id;
+  const contextId = (tab) => tab?.id || "local";
   const connectionChanged = "SSH 连接已断开或重新连接，请重新发起操作";
   const contextKey = (tab) => {
     const identity = tab?._connectionIdentity || tab?.session;
@@ -145,7 +142,7 @@
     };
   }
   function bind(tab) {
-    const id = (tab && tab.id) || "local";
+    const id = contextId(tab);
     if (!contexts.has(id)) {
       const p = prefs(),
         remembered = (p.pathMode !== "off" && p.paths[contextKey(tab)]) || {};
@@ -156,6 +153,10 @@
         local: newPane(remembered.local || null),
         remote: newPane(remembered.remote || "."),
         ratio: 0.5,
+        open: false,
+        viewGeneration: 0,
+        modal: null,
+        conflictChain: Promise.resolve(),
       });
     }
     const c = contexts.get(id);
@@ -212,6 +213,18 @@
     renderList("local");
     renderList("remote");
     renderQueue();
+    if (current.modal) root.appendChild(current.modal.overlay);
+  }
+  function showContext(c) {
+    if (window.Home) Home.hide();
+    c.open = true;
+    root.hidden = false;
+    renderShell();
+    Panel.focusDialog();
+    return Promise.all([
+      load(c, "local", c.local.path),
+      load(c, "remote", prefs().pathMode === "sync" && c.tab?.cwd ? c.tab.cwd : c.remote.path),
+    ]);
   }
   function layout() {
     if (!root || !current) return;
@@ -764,30 +777,38 @@
       corner.onpointerup = () => (corner.onpointermove = null);
     };
   }
+  function attachModal(c, overlay, close, locked = false) {
+    let finish;
+    const closed = new Promise((resolve) => (finish = resolve));
+    c.modal = { overlay, close, locked, closed, finish };
+    if (current === c && Panel.isOpen()) {
+      root.appendChild(overlay);
+      Panel.focusDialog();
+    }
+  }
+  function detachModal(c, overlay) {
+    overlay.remove();
+    if (c.modal?.overlay !== overlay) return;
+    c.modal.finish();
+    c.modal = null;
+  }
   function dialog(title, bodyHtml, buttons, options = {}) {
-    if (modalLocked) {
+    const c = options.context || current;
+    if (c.modal?.locked) {
       toast("请先处理当前文件冲突");
       return Promise.resolve(null);
     }
-    if (modalClose) modalClose();
-    if (root.querySelector(".sftp-modal")) return Promise.resolve(null);
+    c.modal?.close();
+    if (c.modal) return Promise.resolve(null);
     return new Promise((resolve) => {
       const overlay = document.createElement("div");
       overlay.className = "sftp-modal";
       overlay.innerHTML = `<section class="sftp-modal-box" role="dialog" aria-modal="true" aria-label="${esc(title)}"><h3>${esc(title)}</h3>${bodyHtml}<div class="sftp-modal-error" hidden></div><div class="sftp-modal-actions"></div></section>`;
-      root.appendChild(overlay);
       const finish = (value) => {
-        overlay.remove();
-        if (modalClose === cancel) {
-          modalClose = null;
-          modalLocked = false;
-        }
-        Panel.onSessionChange();
+        detachModal(c, overlay);
         resolve(value);
       };
       const cancel = () => finish(null);
-      modalClose = cancel;
-      modalLocked = !!options.locked;
       for (const [name, value, cls] of buttons) {
         const b = document.createElement("button");
         b.textContent = name;
@@ -815,7 +836,7 @@
             .click();
       };
       options.setup?.(overlay);
-      overlay.querySelector("input,button")?.focus();
+      attachModal(c, overlay, cancel, options.locked);
     });
   }
   async function inputName(title, value) {
@@ -953,7 +974,9 @@
           svg: icon,
           disabled: text.includes("远程") && !connected(c),
           danger: text === "删除",
-          onClick: guard(fn),
+          onClick: guard(() => {
+            if (current === c && Panel.isOpen()) return fn();
+          }),
         }),
       ),
     );
@@ -1008,14 +1031,15 @@
     }
   }
   async function preview(c, side, e) {
+    const generation = c.viewGeneration;
     const file = await invoke(c, side, "read_file", { path: e.path });
-    if (modalClose) modalClose();
-    if (root.querySelector(".sftp-modal")) return;
+    if (!c.open || c.viewGeneration !== generation || c.modal?.locked || (current !== c && c.modal)) return;
+    c.modal?.close();
+    if (c.modal) return;
     const overlay = document.createElement("div");
     overlay.className = "sftp-modal";
     overlay.innerHTML = `<section class="sftp-modal-box sftp-editor" role="dialog" aria-modal="true" aria-label="${esc(e.name)}"><h3>${esc(e.name)}</h3><p>${esc(e.path)} · ${size(file.size)}</p>${file.kind === "image" ? `<img alt="${esc(e.name)}">` : '<textarea aria-label="文件内容" spellcheck="false"></textarea>'}<span class="sftp-modal-error" hidden></span><div class="sftp-modal-actions"><button data-close>关闭</button>${file.kind === "text" ? '<button class="primary" data-save>保存</button>' : ""}</div></section>`;
-    root.appendChild(overlay);
-    const close = async () => {
+    const close = () => {
       if (
         file.kind === "text" &&
         overlay.querySelector("textarea").value !== file.content
@@ -1023,11 +1047,8 @@
         const yes = window.confirm("放弃尚未保存的修改？");
         if (!yes) return;
       }
-      overlay.remove();
-      if (modalClose === close) modalClose = null;
-      Panel.onSessionChange();
+      detachModal(c, overlay);
     };
-    modalClose = close;
     if (file.kind === "image") overlay.querySelector("img").src = file.content;
     else overlay.querySelector("textarea").value = file.content;
     overlay.querySelector("[data-close]").onclick = close;
@@ -1057,6 +1078,7 @@
           } catch (err) {
             if (
               /changed|conflict|已.*修改|变化|冲突/i.test(String(err)) &&
+              overlay.isConnected && Panel.isOpen() &&
               window.confirm("文件已被外部程序修改。确认覆盖最新内容？")
             )
               await invoke(c, side, "write_file", { ...args, force: true });
@@ -1083,6 +1105,7 @@
           saveButton.disabled = false;
         }
       };
+    attachModal(c, overlay, close);
   }
   async function bookmarks(c, side) {
     const list = prefs().bookmarks.filter(
@@ -1106,12 +1129,12 @@
         "primary",
       ],
     ]);
-    const modal = root.querySelector(".sftp-modal:last-child");
+    const modal = c.modal?.overlay;
     modal.querySelectorAll("[data-bookmark]").forEach(
       (b) =>
         (b.onclick = () => {
           const item = list[Number(b.dataset.bookmark)];
-          modalClose();
+          c.modal?.close();
           load(c, side, item.path);
         }),
     );
@@ -1197,9 +1220,17 @@
     });
     if (!exists) return "skip";
     if (task.policy) return task.policy;
-    if (!Panel.isOpen()) await Panel.open();
-    return (
-      (await dialog(
+    if (task.status === "cancelled" || task.connectionLost) return "cancel";
+    const c = task.context;
+    try {
+      while (c.modal) {
+        // Leave any existing dialog or editor draft intact on this tab.
+        const cancelled = new Promise((resolve) => { task.cancelConflict = () => resolve(false); });
+        const closed = await Promise.race([c.modal.closed.then(() => true), cancelled]);
+        if (!closed || task.status === "cancelled" || task.connectionLost) return "cancel";
+      }
+      if (!c.open && T.term.activeTab() === c.tab) Panel.open();
+      const answer = dialog(
         "目标已存在",
         `<p>${task.direction === "up" ? "上传" : "下载"}：${esc(task.name)}\n目标：${esc(task.target)}\n目标大小：${size(exists.size || 0)} · ${date(exists.modified ?? exists.mtime)}</p><p>${task.isDir ? "覆盖会合并目录并替换内部同名文件；跳过会跳过整个目录，保留两份会使用新目录名。" : "请选择处理方式。"}</p>`,
         [
@@ -1208,9 +1239,13 @@
           ["保留两份", "rename"],
           ["覆盖", "overwrite", "danger"],
         ],
-        { locked: true },
-      )) || "cancel"
-    );
+        { locked: true, context: c },
+      );
+      task.cancelConflict = c.modal?.close;
+      return (await answer) || "cancel";
+    } finally {
+      task.cancelConflict = null;
+    }
   }
   async function runTask(task) {
     try {
@@ -1218,21 +1253,24 @@
         if (task.connectionLost || !connected(task.context) || nativeId(task.context.tab) !== task.sessionId) throw new Error(connectionChanged);
       };
       checkConnection();
-      const previous = conflictChain;
+      const c = task.context, previous = c.conflictChain;
       let unlock;
-      conflictChain = new Promise((resolve) => (unlock = resolve));
+      c.conflictChain = new Promise((resolve) => (unlock = resolve));
       await previous;
+      let policy;
       try {
         checkConnection();
         if (task.status === "cancelled") return;
-        task.policy = await conflictPolicy(task);
+        policy = await conflictPolicy(task);
       } finally {
         unlock();
       }
-      if (task.policy === "cancel") {
+      checkConnection();
+      if (policy === "cancel" || task.status === "cancelled") {
         task.status = "cancelled";
         return;
       }
+      task.policy = policy;
       if (task.status === "paused")
         await new Promise((resolve) => (task.resumeWaiter = resolve));
       if (task.status === "cancelled") return;
@@ -1310,6 +1348,7 @@
         task.resumeWaiter?.();
         task.resumeWaiter = null;
       }
+      if (action === "cancel") task.cancelConflict?.();
       if (action === "cancel" && !task.claimed) record(task);
       renderQueue();
       pump();
@@ -1444,7 +1483,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   async function settingsDialog() {
-    const p = prefs(),
+    const c = current, p = prefs(),
       result = await dialog(
         "文件管理设置",
         `<label>布局 <select data-pref="layout">${[
@@ -1484,9 +1523,21 @@
     if (result) {
       Object.assign(p, result);
       save();
-      renderShell();
+      if (current === c && Panel.isOpen()) renderShell();
       pump();
     }
+  }
+  function invalidateTransfers(c, sessionId) {
+    for (const task of tasks) {
+      if (task.context !== c || !["queued", "preparing", "running", "paused", "pausing", "cancelling"].includes(task.status)) continue;
+      if (task.sessionId === sessionId) continue;
+      task.connectionLost = true; task.status = "failed"; task.error = connectionChanged;
+      task.cancelConflict?.();
+      task.resumeWaiter?.(); task.resumeWaiter = null;
+      if (task.started) T.invoke("sftp_transfer_control", { transferId: task.id, action: "cancel" }).catch(() => {});
+      if (!task.claimed) record(task);
+    }
+    renderQueue();
   }
   const Panel = {
     mount(el) {
@@ -1539,13 +1590,13 @@
                 // Capture the pane, session and folder before asynchronous
                 // stat calls; navigation must not redirect a pending drop.
                 const { context: c, side, path: targetPath } = target,
-                  generation = dropGeneration;
+                  generation = c.viewGeneration;
                 const entries = [];
                 for (const path of new Set(p.paths || [])) {
                   const e = await T.invoke("fs_stat", { path });
                   if (e) entries.push(e);
                 }
-                if (!this.isOpen() || generation !== dropGeneration || root.querySelector(".sftp-modal")) return;
+                if (!c.open || generation !== c.viewGeneration || c.modal) return;
                 if (side === "remote")
                   await enqueue(c, "local", entries, c, "remote", targetPath);
                 else
@@ -1558,32 +1609,22 @@
           .catch((e) => toast("系统文件拖入不可用：" + e, "err"));
     },
     async open() {
-      if (this.isOpen() && root.querySelector(".sftp-modal")) return;
       if (!root) return;
-      if (window.Home) Home.hide();
+      const c = bind(T.term.activeTab());
+      if (current === c && this.isOpen() && c.modal) return;
       if (window.Settings?.isOpen()) Settings.close();
       if (window.Profiles?.isOpen()) Profiles.close();
-      current = bind(T.term.activeTab());
-      root.hidden = false;
-      renderShell();
-      await Promise.all([
-        load(current, "local", current.local.path),
-        load(
-          current,
-          "remote",
-          prefs().pathMode === "sync" && current.tab?.cwd
-            ? current.tab.cwd
-            : current.remote.path,
-        ),
-      ]);
+      current = c;
+      await showContext(c);
     },
     hide() {
-      dropGeneration++;
-      cancelDrag();
-      if (modalClose) {
-        const close = modalClose;
-        close();
-        if (root.querySelector(".sftp-modal")) return false;
+      const c = current;
+      if (c) {
+        c.viewGeneration++;
+        cancelDrag();
+        c.modal?.close();
+        if (c.modal) return false;
+        c.open = false;
       }
       if (root) root.hidden = true;
       return true;
@@ -1598,37 +1639,48 @@
       return this.isOpen() ? this.close() : this.open();
     },
     isOpen: () => !!(root && !root.hidden),
+    focusDialog() {
+      const modal = current?.modal;
+      if (!this.isOpen() || !modal) return false;
+      modal.overlay.querySelector("textarea,input,button")?.focus();
+      return true;
+    },
     onSessionChange() {
-      if (
-        this.isOpen() &&
-        current?.id !== T.term.activeTab()?.id &&
-        !root.querySelector(".sftp-modal")
-      ) {
-        current = bind(T.term.activeTab());
-        renderShell();
-        load(current, "local", current.local.path);
-        load(current, "remote", current.remote.path);
+      const c = contexts.get(contextId(T.term.activeTab()));
+      if (!root || current === c) return;
+      cancelDrag();
+      root.replaceChildren();
+      current = c;
+      if (c?.open || c?.modal?.locked) showContext(c);
+      else root.hidden = true;
+    },
+    onSessionClose(tab) {
+      const c = contexts.get(tab.id);
+      if (!c) return true;
+      if (current === c) {
+        if (!this.hide()) return false;
+      } else {
+        c.modal?.close();
+        if (c.modal) return false;
+        c.open = false;
+        c.viewGeneration++;
       }
+      contexts.delete(c.id);
+      invalidateTransfers(c, null);
+      return true;
     },
     onConnectionChange(tab) {
       const c = contexts.get(tab?.id);
       if (!c) return;
       c.tab = tab;
       c.key = contextKey(tab);
+      c.viewGeneration++;
       const p = c.remote;
       p.seq++; p.loading = false; p.entries = []; p.selected.clear(); p.home = null;
       p.error = connected(c) ? null : "连接 SSH 会话后即可浏览远程目录";
-      for (const task of tasks) {
-        if (task.context !== c || !["queued", "preparing", "running", "paused", "pausing", "cancelling"].includes(task.status)) continue;
-        if (connected(c) && nativeId(tab) === task.sessionId) continue;
-        task.connectionLost = true; task.status = "failed"; task.error = connectionChanged;
-        task.resumeWaiter?.(); task.resumeWaiter = null;
-        if (task.started) T.invoke("sftp_transfer_control", { transferId: task.id, action: "cancel" }).catch(() => {});
-        if (!task.claimed) record(task);
-      }
-      renderQueue();
+      invalidateTransfers(c, connected(c) ? nativeId(tab) : null);
       if (current !== c || !this.isOpen()) return;
-      dropGeneration++; cancelDrag();
+      cancelDrag();
       // Keep an open editor or conflict dialog intact, including unsaved text.
       if (!root.querySelector(".sftp-modal")) renderShell();
       else {
@@ -1690,7 +1742,7 @@
   const originalHistory = historyDialog;
   historyDialog = async function () {
     const pending = originalHistory();
-    const overlay = root.querySelector(".sftp-modal:last-child");
+    const overlay = current?.modal?.overlay;
     if (overlay) {
       const select = overlay.querySelector("select"),
         list = overlay.querySelector("[data-log]");

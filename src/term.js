@@ -680,7 +680,7 @@
         for (const x of Object.values(this.tabs)) {
           if (x.wrap.style.display !== 'none') { try { x.fit.fit(); } catch (e) {} }
         }
-        if (focusTerminal) t.term.focus();
+        if (focusTerminal && !window.SftpPanel?.focusDialog?.()) t.term.focus();
         UI.status(); UI.renderOutline();
       });
     },
@@ -708,6 +708,7 @@
     async close(id) {
       const t = this.tabs[id];
       if (!t || t._closing) return;
+      if (window.SftpPanel?.onSessionClose?.(t) === false) return;
       const nativeId = this.ptyId(t);
       t._closing = true;
       t._reconnectAttempt = null; t._reconnectPromise = null; t._reconnecting = false;
