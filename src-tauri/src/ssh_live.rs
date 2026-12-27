@@ -106,7 +106,6 @@ impl TransferControl {
 }
 
 pub enum SftpReq {
-    AgentExec { request: crate::agent_exec::ExecRequest, control: Arc<crate::agent_exec::ExecControl>, sink: crate::agent_exec::OutputSink, reply: oneshot::Sender<Result<crate::agent_exec::ExecResult, String>> },
     List { path: String, reply: oneshot::Sender<Result<Vec<SftpEntry>, String>> },
     Download { remote: String, local: String, reply: oneshot::Sender<Result<(), String>> },
     Upload { local: String, remote: String, reply: oneshot::Sender<Result<(), String>> },
@@ -572,9 +571,6 @@ async fn open_sftp(h: &std::sync::Arc<client::Handle<WtHandler>>)
 
 async fn handle_sftp_request(h: &Arc<client::Handle<WtHandler>>, req: SftpReq, sink: &Sink, id: &str) {
     match req {
-        SftpReq::AgentExec { request, control, sink, reply } => {
-            let _ = reply.send(crate::agent_exec::execute_ssh(h, &request, control, sink).await);
-        }
         SftpReq::List { path, reply } => { let _ = reply.send(do_sftp_list(h, &path, sink, id).await); }
         SftpReq::Realpath { path, reply } => { let _ = reply.send(async {
             let s = open_sftp(h).await?;

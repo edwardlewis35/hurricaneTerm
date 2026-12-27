@@ -319,7 +319,6 @@
       if (!tab || tab._closing || tab.exited || this.tabs[tab.id] !== tab || this.ptyId(tab) !== nativeId) return false;
       T.flushLogs(tab);
       tab.exited = true; tab.ptyId = null;
-      window.OpsAgent?.checkTarget?.();
       tab._connectionGeneration = (tab._connectionGeneration || 0) + 1;
       tab._resetInput?.();
       const text = this.canReconnect(tab) ? '[远程会话已退出或断开，按任意键重新连接]' : '[本地进程已退出，可新建标签重新打开]';
@@ -720,7 +719,6 @@
       t._reconnectAttempt = null; t._reconnectPromise = null; t._reconnecting = false;
       t.ptyId = null; t.exited = true;
       window.ModemTransfer?.onConnectionChange?.(t);
-      window.OpsAgent?.checkTarget?.();
       t._resetInput?.(); t._reconnectKey = null;
       for (const subscription of t._inputSubscriptions || []) subscription?.dispose?.();
       t._inputSubscriptions = [];

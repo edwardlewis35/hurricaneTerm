@@ -35,7 +35,7 @@ const createCount = () => calls.filter(([name]) => name === 'create').length;
 
 try {
   check('C01 Tab row retains only new-tab and connection actions', qa('#tabbar .ht-actions button').length === 2 && !q('#tabbar .ht-split'));
-  check('C02 Split is exactly one second-row tool with the same button and icon geometry', qa('#actbar .ht-split').length === 1 && split().classList.contains('ab-btn') && w.getComputedStyle(split()).width === '32px' && w.getComputedStyle(split()).height === '30px' && w.getComputedStyle(split()).alignItems === 'center' && w.getComputedStyle(split().querySelector('svg')).width === w.getComputedStyle(q('#actbar [data-ai-toggle] svg')).width);
+  check('C02 Split is exactly one second-row tool with the same button and icon geometry', qa('#actbar .ht-split').length === 1 && split().classList.contains('ab-btn') && w.getComputedStyle(split()).width === '32px' && w.getComputedStyle(split()).height === '30px' && w.getComputedStyle(split()).alignItems === 'center' && w.getComputedStyle(split().querySelector('svg')).width === w.getComputedStyle(q('#actbar [aria-label="查找"] svg')).width);
   await openSplit();
   check('C03 Split tool opens the shared menu with both directions and shortcut hints', w.TabBar.menuOpen() && split().getAttribute('aria-expanded') === 'true' && split().classList.contains('on') && !!menuItem('向右分屏') && !!menuItem('向下分屏') && q('.ht-menu').textContent.includes('Ctrl+Shift+E') && q('.ht-menu').textContent.includes('Ctrl+Shift+D'));
   pointer(split()); await frame();

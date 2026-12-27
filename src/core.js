@@ -4,7 +4,7 @@ window.WT = (function () {
   const ev = window.__TAURI__.event;
 
   // 与 package.json / tauri.conf.json / Cargo.toml 同步 bump
-  const VERSION = '1.0.4';
+  const VERSION = '1.1.0';
   const isWindows = () => /Windows/i.test(navigator.userAgent || '');
 
   function cmpVer(a, b) {
@@ -73,7 +73,6 @@ window.WT = (function () {
       copyOnSelect: true,          // 选中自动复制
       rightClickPaste: true,       // PuTTY 习惯：右键粘贴
       sessionLog: false,           // PuTTY 习惯：会话输出落盘
-      ai: { endpoint: '', model: '', width: 380 },
       lastUpdateCheck: 0,
       updateInfo: null,
     },
@@ -83,7 +82,10 @@ window.WT = (function () {
         const raw = await WT.invoke('ui_state_load', { name: 'settings' });
         if (raw) {
           const saved = JSON.parse(raw);
+          const legacyAiSettings = Object.prototype.hasOwnProperty.call(saved, 'ai') || Object.prototype.hasOwnProperty.call(saved, 'aiMemory');
           Object.assign(WT.s, saved);
+          delete WT.s.ai; delete WT.s.aiMemory;
+          if (legacyAiSettings) this.persistSettings();
           // The previous single slider controlled both backgrounds. Keep its
           // saved value for existing installations when adding the separate setting.
           if (!Object.prototype.hasOwnProperty.call(saved, 'terminalOpacity')) WT.s.terminalOpacity = WT.s.backgroundOpacity;
@@ -101,15 +103,7 @@ window.WT = (function () {
         'copyOnSelect', 'rightClickPaste', 'sessionLog', 'lastUpdateCheck', 'updateInfo', 'sftp'];
       const o = {};
       for (const k of keys) o[k] = WT.s[k];
-      // Explicit allowlist: never serialize API keys, conversations or attachments.
-      if (WT.s.ai) o.ai = { endpoint: WT.s.ai.endpoint || '', model: WT.s.ai.model || '', width: WT.s.ai.width || 380,
-        contextWindow: WT.s.ai.contextWindow || 32768, autoCompact: WT.s.ai.autoCompact !== false,
-        confirmCommands: WT.s.ai.confirmCommands !== false, rememberKey: WT.s.ai.rememberKey !== false };
-      if (WT.s.aiMemory) o.aiMemory = { enabled: WT.s.aiMemory.enabled === true, endpoint: WT.s.aiMemory.endpoint || '',
-        model: WT.s.aiMemory.model || '', rememberKey: WT.s.aiMemory.rememberKey !== false, autoRecall: WT.s.aiMemory.autoRecall !== false,
-        flushBeforeCompact: WT.s.aiMemory.flushBeforeCompact === true, includeGlobal: WT.s.aiMemory.includeGlobal !== false,
-        maxResults: Math.max(1, Math.min(12, Number(WT.s.aiMemory.maxResults) || 6)),
-        minScore: Number.isFinite(Number(WT.s.aiMemory.minScore)) ? Math.max(0, Math.min(1, Number(WT.s.aiMemory.minScore))) : .35 };
+      // Explicit allowlist: only terminal preferences are serialized.
       WT.invoke('ui_state_save', { name: 'settings', value: JSON.stringify(o) }).catch(() => {});
       // 触发器变更同步到后端语义引擎（re/triggers.rs）
       WT.invoke('triggers_reload', { triggers: JSON.stringify(WT.s.triggers || []) }).catch(() => {});
@@ -242,7 +236,6 @@ window.WT = (function () {
     if (window.Home) Home.mount($('#home'));
     if (window.SftpPanel) SftpPanel.mount($('#sftp-panel'));
     if (window.TransferQueue) TransferQueue.mount();
-    if (window.AiPanel) AiPanel.mount($('#ai-panel'));
     if (!WT.term.order.length && WT.s.homeOnStart !== false && window.Home) Home.show();
 
     wireChrome();

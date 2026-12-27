@@ -120,42 +120,22 @@ jobs:
           npm run test:quick-connect
           npm run test:header
 
-      - name: 标签内分屏与 Gist 配置同步回归
+      - name: 标签内分屏、Gist 与终端扩展回归
         run: |
           npm run test:workspace
           npm run test:gist
           npm run test:reconnect
-          npm run test:ai
-          npm run test:ai-agent
-          npm run test:ai-harness
-          npm run test:ai-harness-agent
-          npm run test:ai-harness-ui
-          npm run test:ai-allow-remaining
-          npm run test:ai-command-policy
-          npm run test:ai-readonly-approval
-          npm run test:ai-markdown
-          npm run test:ai-agent-stream
-          npm run test:ai-markdown-ui
-          npm run test:ai-ops
-          npm run test:ai-context
-          npm run test:ai-memory
-          npm run test:ai-memory-integration
           npm run test:text-input
           npm run test:connections
           npm run test:connection-feedback
           npm run test:modem
           npm run test:transfer-queue
 
-      - name: 原生协议、AI 记忆与凭据回归
+      - name: 原生协议与终端回归
         run: |
           npm run prepare-dist
           cargo test --locked --manifest-path src-tauri/Cargo.toml gist_sync::tests
-          cargo test --locked --manifest-path src-tauri/Cargo.toml ai::tests
-          cargo test --locked --manifest-path src-tauri/Cargo.toml harness_log::tests
-          cargo test --locked --manifest-path src-tauri/Cargo.toml credentials::tests
-          cargo test --locked --manifest-path src-tauri/Cargo.toml memory::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml mac_text_input::tests
-          cargo test --locked --manifest-path src-tauri/Cargo.toml agent_exec::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml connection_error::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml ssh_live::session_tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml ssh_live::shell_input_safety_tests
@@ -192,6 +172,8 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
+            本版本移除全部 AI 功能（AI 助手、运维 Agent、长期记忆及运行框架），专注于终端与文件传输。旧版遗留的本地 AI 数据不再被读取或使用。
+
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`
             - Windows：`.msi`、NSIS `.exe`
@@ -218,6 +200,8 @@ jobs:
           releaseName: 'hurricaneTerm ${{ github.ref_name }}'
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
+
+            本版本移除全部 AI 功能（AI 助手、运维 Agent、长期记忆及运行框架），专注于终端与文件传输。旧版遗留的本地 AI 数据不再被读取或使用。
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`

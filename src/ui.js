@@ -94,7 +94,6 @@
     },
 
     status() {
-      window.AiPanel?.onSessionChange?.();
       const info = T.term.statusInfo();
       const set = (id, txt) => { const e = $(id); if (e) e.textContent = txt; };
       set('#st-mode', T.s.mode === 'Local' ? '本地模式' : '远程模式');
@@ -103,6 +102,7 @@
       const sy = $('#st-sync'); if (sy) sy.classList.toggle('on', !!T.s.sync);
       set('#st-size', `${info.cols} × ${info.rows}`);
       set('#st-theme', T.s.theme);
+      set('#st-version', T.VERSION);
       set('#st-zoom', T.s.fontSize + ' px');
       set('#st-enc', 'UTF-8');
       set('#st-eol', 'LF');
@@ -574,7 +574,6 @@
       add('会话', '重命名当前标签', 'F2', 'output', () => window.TabBar && TabBar.renameActive());
 
       add('窗格', '切换工具窗口', 'Ctrl+Shift+B / ⌘B', 'folder', () => this.toggleDock());
-      add('窗格', 'AI 助手', '', 'sparkles', () => setTimeout(() => window.AiPanel?.toggle(), 0));
       add('文件', '新建 X/Y/ZMODEM 传输', '', 'transfer', () => setTimeout(() => window.ModemTransfer?.open(), 0));
       for (let i = 0; i < PANES.length; i++) {
         const [id, label] = PANES[i];

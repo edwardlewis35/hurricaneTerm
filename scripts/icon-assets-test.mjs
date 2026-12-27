@@ -64,7 +64,7 @@ decodePng(generated);
 const master = decodePng(load('assets/huricano-icon.png'));
 check('Normalized mascot master is 1024-square RGBA', master.width === 1024 && master.height === 1024);
 const body = alphaBounds(master);
-check('Sunset icon body is 84% of the canvas and slightly larger than ChatGPT Dock scale', Math.abs(body.width - 860) <= 1 && body.height <= 860 && body.height >= 835 && body.width > 824);
+check('Sunset icon body is 84% of the canvas and slightly larger than the reference Dock scale', Math.abs(body.width - 860) <= 1 && body.height <= 860 && body.height >= 835 && body.width > 824);
 let opaque = 0, warm = 0, coolBlue = 0;
 for (let index = 0; index < master.pixels.length; index += 4) {
   const [r, g, b, a] = master.pixels.subarray(index, index + 4);

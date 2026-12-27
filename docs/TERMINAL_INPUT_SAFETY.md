@@ -41,13 +41,13 @@ Linux 私有用户/网络命名空间中，对同一生产 SSH 实现加入 20ms
 | 输出触发器 | send 后 UI 日志异常可能走备用处理再次发送 | 仅原生调用本身失败时选备用处理，不因 UI 错误重放 |
 | XYZMODEM 排他 | IPC 取消先释放租约，阻塞 writer 仍在执行 | 租约移入 blocking 闭包，实际写入结束才释放 |
 
-明确配置的发送触发器、显式同步输入、发送窗格和获授权的 AI 命令仍可产生输入。它们是独立的用户功能；默认同步关闭。本次移除的是未经用户配置、仅凭密码提示就发送凭据的行为。检查现有触发器时也应核对自身配置。
+明确配置的发送触发器、显式同步输入和发送窗格仍可产生输入。它们是独立的用户功能；默认同步关闭。本次移除的是未经用户配置、仅凭密码提示就发送凭据的行为。检查现有触发器时也应核对自身配置。
 
 ## 回归与范围
 
 `npm run test:terminal-input-safety` 使用真实 xterm DOM/键盘、composition、paste、binary 事件及生产 core/term/ui。桥接、剪贴板和无关面板受控，不连接用户机器。覆盖普通字符、大小写、单个 Enter、Tab、方向/编辑键、Ctrl+C/D/Z/U/W/R/T/B/F/M、功能键、Unicode/emoji、标准和 229 输入法、无回显密码、公开大纲、五种粘贴入口、目标竞态、同步/传输占用、慢回执、失败/超限提示、取消与世代隔离、触发器防重复发送。
 
-`cargo test --locked --manifest-path src-tauri/Cargo.toml ssh_live::shell_input_safety_tests` 使用真实回环 SSH 客户端和对端，检验两种认证、认证后零自动输入、控制序列、UTF-8 和任意二进制字节。既有会话失败、resize、关闭、SFTP、XYZMODEM 和 AI 回归继续运行；Linux 另测 lrzsz 独立对端，macOS 另测真实 PTY 关闭。
+`cargo test --locked --manifest-path src-tauri/Cargo.toml ssh_live::shell_input_safety_tests` 使用真实回环 SSH 客户端和对端，检验两种认证、认证后零自动输入、控制序列、UTF-8 和任意二进制字节。既有会话失败、resize、关闭、SFTP 和 XYZMODEM 回归继续运行；Linux 另测 lrzsz 独立对端，macOS 另测真实 PTY 关闭。
 
 三平台生产 Tauri 编译、实际计数及安装包校验见发布审计。开发阶段隔离 Rust 接口适配测试不替代 Tauri 宏、系统 WebView 和完整链接检查。
 

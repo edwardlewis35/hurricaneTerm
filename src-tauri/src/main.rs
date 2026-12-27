@@ -18,13 +18,8 @@ mod ssh_relay;
 mod serial_live;
 mod tcp_live;
 mod gist_sync;
-mod ai;
-mod harness_log;
-mod agent_exec;
 mod connection_error;
-mod credentials;
 mod mac_text_input;
-mod memory;
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
@@ -46,7 +41,6 @@ struct Entry {
     killer: Option<pty_child::Killer>,
     closer: Option<Box<dyn Fn() + Send>>,
     sftp: Option<tokio::sync::mpsc::UnboundedSender<ssh_live::SftpReq>>,
-    exec: agent_exec::Target,
     alive: Arc<AtomicBool>,
 }
 
@@ -145,7 +139,6 @@ fn default_shell() -> String {
 fn spawn(
     app: AppHandle,
     state: State<PtyState>,
-    executions: State<agent_exec::AgentExecState>,
     rows: u16,
     cols: u16,
     command: Option<String>,
@@ -232,12 +225,10 @@ fn spawn(
 
     let id3 = id.clone();
     let app3 = app.clone();
-    let executions = executions.inner().clone();
     let child_alive = alive.clone();
     let killer = pty_child::monitor_child(child, move || {
         child_alive.store(false, Ordering::Release);
         modem_transport::disconnect(&id3);
-        executions.cancel_session(&id3);
         let _ = app3.emit("pty-exit", ExitPayload { id: id3 });
     });
 
@@ -254,7 +245,6 @@ fn spawn(
                 killer: Some(killer),
                 closer: Some(Box::new(move || { output_stopped.store(true, Ordering::Release); })),
                 sftp: None,
-                exec: agent_exec::Target::Local { cwd: std::env::current_dir().ok() },
                 alive,
             },
         );
@@ -337,7 +327,6 @@ fn connect_telnet(
                 let _ = killer.shutdown(std::net::Shutdown::Both);
             })),
             sftp: None,
-            exec: agent_exec::Target::Unsupported,
             alive,
         },
     );
@@ -440,7 +429,6 @@ fn connect_ssh(
                 let _ = stop.send(());
             })),
             sftp: Some(ctl.sftp.clone()),
-            exec: agent_exec::Target::Ssh(ctl.sftp),
             alive: ctl.alive,
         },
     );
@@ -501,7 +489,6 @@ fn connect_serial(
             resize: Box::new(|_r, _c| Ok(())), // 串口无窗口尺寸概念
             killer: None,
             sftp: None,
-            exec: agent_exec::Target::Unsupported,
             alive,
             closer: Some(Box::new(move || {
                 let _ = stop.send(());
@@ -565,7 +552,6 @@ fn connect_tcp(
             resize: Box::new(|_r, _c| Ok(())), // 裸 TCP 无尺寸语义
             killer: None,
             sftp: None,
-            exec: agent_exec::Target::Unsupported,
             alive,
             closer: Some(Box::new(move || {
                 let _ = stop.send(()); // 通知 pump
@@ -656,9 +642,8 @@ fn resize(state: State<PtyState>, id: String, rows: u16, cols: u16) -> Result<()
 }
 
 #[tauri::command]
-async fn kill(state: State<'_, PtyState>, executions: State<'_, agent_exec::AgentExecState>, id: String) -> Result<(), String> {
+async fn kill(state: State<'_, PtyState>, id: String) -> Result<(), String> {
     let entry = state.0.lock().map_err(|e| e.to_string())?.remove(&id);
-    executions.cancel_session(&id);
     modem_transport::disconnect(&id);
     // Removing the entry is idempotent; release the global map before any
     // signal, socket shutdown or destructor runs. None run on the UI thread.
@@ -1190,104 +1175,6 @@ async fn gist_request(request: gist_sync::GistRequest) -> Result<gist_sync::Gist
     gist_sync::gist_request(request).await
 }
 
-#[tauri::command]
-async fn ai_chat(app: AppHandle, state: State<'_, ai::AiState>, request: ai::AiChatRequest) -> Result<ai::AiChatResponse, String> {
-    ai::chat(&state, request, move |delta| {
-        app.emit("ai-chat-delta", delta).map_err(|_| "AI 界面无法接收回复".to_owned())
-    }).await
-}
-
-#[tauri::command]
-async fn ai_agent_step(app: AppHandle, state: State<'_, ai::AiState>, request: ai::AiAgentRequest) -> Result<ai::AiAgentResponse, String> {
-    ai::agent_step(&state, request, move |delta| {
-        app.emit("ai-chat-delta", delta).map_err(|_| "AI 界面无法接收回复".to_owned())
-    }).await
-}
-
-#[tauri::command]
-async fn harness_create(state: State<'_, harness_log::HarnessStore>, id: String, metadata: serde_json::Value) -> Result<harness_log::SessionRecord, String> { state.create(id, metadata).await }
-#[tauri::command]
-async fn harness_append(state: State<'_, harness_log::HarnessStore>, id: String, expected_seq: u64, kind: String, data: serde_json::Value) -> Result<harness_log::SessionEvent, String> { state.append(id, expected_seq, kind, data).await }
-#[tauri::command]
-async fn harness_read(state: State<'_, harness_log::HarnessStore>, id: String) -> Result<harness_log::SessionRecord, String> { state.read(id).await }
-#[tauri::command]
-async fn harness_list(state: State<'_, harness_log::HarnessStore>) -> Result<Vec<harness_log::SessionSummary>, String> { state.list().await }
-#[tauri::command]
-fn harness_fingerprint(identity: String) -> Result<String, String> { harness_log::fingerprint(&identity) }
-
-#[tauri::command]
-async fn agent_exec(
-    app: AppHandle, state: State<'_, PtyState>, executions: State<'_, agent_exec::AgentExecState>,
-    request: agent_exec::ExecRequest,
-) -> Result<agent_exec::ExecResult, String> {
-    // Registration and target lookup share the PTY-map lock. A concurrent
-    // close either prevents registration or cancels the newly registered job.
-    let (target, lease, _write_lease) = {
-        let entries = state.0.lock().map_err(|_| "会话状态不可用")?;
-        let entry = entries.get(&request.session_id).filter(|entry| entry.alive.load(Ordering::Acquire))
-            .ok_or("目标会话已退出或断开，请先重新连接")?;
-        let target = entry.exec.clone();
-        if matches!(target, agent_exec::Target::Unsupported) { return Err("该协议不支持 AI 运维命令，仅支持本地终端和 SSH".into()); }
-        let write_lease = entry.gate.begin_write()?;
-        let lease = executions.begin(&request)?;
-        if !entry.alive.load(Ordering::Acquire) {
-            lease.control.session_closed();
-            return Err("目标会话已退出或断开，请先重新连接".into());
-        }
-        (target, lease, write_lease)
-    };
-    let sink: agent_exec::OutputSink = Arc::new(move |output| { let _ = app.emit("agent-exec-output", output); });
-    agent_exec::execute(target, request, lease.control.clone(), sink).await
-}
-
-#[tauri::command]
-fn agent_exec_cancel(executions: State<'_, agent_exec::AgentExecState>, request_id: String) -> bool {
-    executions.cancel(&request_id)
-}
-
-#[tauri::command]
-fn ai_cancel(state: State<'_, ai::AiState>, request_id: String) -> bool {
-    state.cancel(&request_id)
-}
-
-#[tauri::command]
-async fn ai_key_read(state: State<'_, credentials::Credentials>, endpoint: String) -> Result<Option<String>, String> {
-    state.read(endpoint).await
-}
-
-#[tauri::command]
-async fn ai_key_write(state: State<'_, credentials::Credentials>, endpoint: String, api_key: String) -> Result<(), String> {
-    state.write(endpoint, api_key).await
-}
-
-#[tauri::command]
-async fn ai_key_delete(state: State<'_, credentials::Credentials>, endpoint: String) -> Result<(), String> {
-    state.delete(endpoint).await
-}
-
-#[tauri::command]
-async fn memory_list(state: State<'_, memory::MemoryState>, scope: String) -> Result<Vec<memory::MemoryDoc>, String> { state.list(scope).await }
-#[tauri::command]
-async fn memory_get(state: State<'_, memory::MemoryState>, scope: String, path: String, from_line: Option<usize>, lines: Option<usize>) -> Result<memory::MemoryFile, String> { state.get(scope, path, from_line, lines).await }
-#[tauri::command]
-async fn memory_write(state: State<'_, memory::MemoryState>, request: memory::MemoryWriteRequest) -> Result<memory::MemoryDoc, String> { state.write(request).await }
-#[tauri::command]
-async fn memory_delete(state: State<'_, memory::MemoryState>, request: memory::MemoryDeleteRequest) -> Result<memory::MemoryDeleteResponse, String> { state.delete(request).await }
-#[tauri::command]
-async fn memory_search(state: State<'_, memory::MemoryState>, request: memory::MemorySearchRequest) -> Result<memory::MemorySearchResponse, String> { state.search(request).await }
-#[tauri::command]
-async fn memory_reindex(state: State<'_, memory::MemoryState>, request: memory::MemoryReindexRequest) -> Result<memory::MemoryStatus, String> { state.reindex(request).await }
-#[tauri::command]
-async fn memory_status(state: State<'_, memory::MemoryState>, scope: String) -> Result<memory::MemoryStatus, String> { state.status(scope).await }
-#[tauri::command]
-async fn memory_embedding_test(state: State<'_, memory::MemoryState>, embedding: memory::EmbeddingConfig) -> Result<memory::EmbeddingTestResponse, String> { state.embedding_test(embedding).await }
-#[tauri::command]
-async fn memory_key_read(state: State<'_, credentials::Credentials>, endpoint: String) -> Result<Option<String>, String> { state.read_embedding(endpoint).await }
-#[tauri::command]
-async fn memory_key_write(state: State<'_, credentials::Credentials>, endpoint: String, api_key: String) -> Result<(), String> { state.write_embedding(endpoint, api_key).await }
-#[tauri::command]
-async fn memory_key_delete(state: State<'_, credentials::Credentials>, endpoint: String) -> Result<(), String> { state.delete_embedding(endpoint).await }
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     mac_text_input::configure();
@@ -1301,14 +1188,6 @@ pub fn run() {
         .manage(ModemPending::default())
         .manage(TriggersState::default())
         .manage(LogState::default())
-        .manage(ai::AiState::default())
-        .manage(agent_exec::AgentExecState::default())
-        .setup(|app| {
-            app.manage(credentials::Credentials::new(app.path().app_config_dir()?.join("ai-secrets")));
-            app.manage(memory::MemoryState::new(app.path().app_config_dir()?.join("ai-memory")));
-            app.manage(harness_log::HarnessStore::new(app.path().app_config_dir()?.join("ai-runs")));
-            Ok(())
-        })
         .invoke_handler(tauri::generate_handler![
             spawn,
             write,
@@ -1340,30 +1219,6 @@ pub fn run() {
             sessions_load,
             sessions_save,
             gist_request,
-            harness_create,
-            harness_append,
-            harness_read,
-            harness_list,
-            harness_fingerprint,
-            ai_chat,
-            ai_agent_step,
-            ai_cancel,
-            ai_key_read,
-            ai_key_write,
-            ai_key_delete,
-            memory_list,
-            memory_get,
-            memory_write,
-            memory_delete,
-            memory_search,
-            memory_reindex,
-            memory_status,
-            memory_embedding_test,
-            memory_key_read,
-            memory_key_write,
-            memory_key_delete,
-            agent_exec,
-            agent_exec_cancel,
             ui_state_save,
             ui_state_load,
             complete_input,

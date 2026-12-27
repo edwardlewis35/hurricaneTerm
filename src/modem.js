@@ -112,7 +112,6 @@
     if (direction === 'upload' && (!paths.length || paths.length > 128 || protocol === 'xmodem' && paths.length !== 1)) throw new Error(protocol === 'xmodem' ? 'XMODEM 每次只能发送一个文件' : '请选择 1–128 个本地文件');
     if (paths.some(path => /[\0\r\n]/.test(path)) || /[\0\r\n]/.test(destination)) throw new Error('路径不能包含换行或空字符');
     if (direction === 'download' && !destination.trim()) throw new Error(protocol === 'xmodem' ? '请指定接收文件的完整路径' : '请选择接收目录');
-    if (window.OpsAgent?.isRunning() && window.OpsAgent.getTarget()?.sessionId === nativeId(tab)) throw new Error('请先停止当前机器的运维任务，再启动终端文件传输');
     const task = { id: uid(), nativeTransferId: uid(), tab, sessionId: nativeId(tab), generation: tab._connectionGeneration || 0,
       identity: identity(tab), machine: tab.title || '终端', protocol, direction, paths, destination,
       overwrite: ['rename', 'overwrite', 'skip'].includes(options.overwrite) ? options.overwrite : 'rename',

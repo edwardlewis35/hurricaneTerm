@@ -43,9 +43,6 @@ try {
   await assert.rejects(api.enqueue({tab:a,protocol:'xmodem',paths:['/one','/two']}),/一个文件/);passed++;
   await assert.rejects(api.enqueue({tab:a,paths:['/one\n/two']}),/换行/);passed++;
   await assert.rejects(api.enqueue({tab:a,direction:'download'}),/接收/);passed++;
-  w.OpsAgent={isRunning:()=>true,getTarget:()=>({sessionId:a.ptyId})};
-  await assert.rejects(api.enqueue({tab:a,paths:['/one']}),/运维/);passed++;delete w.OpsAgent;
-
   const one=await api.enqueue({tab:a,protocol:'xmodem',paths:['/one'],packetSize:128}); await settle();
   const two=await api.enqueue({tab:a,protocol:'ymodem',paths:['/two','/three']});
   const other=await api.enqueue({tab:b,protocol:'zmodem',direction:'download',destination:'/downloads'}); await settle();

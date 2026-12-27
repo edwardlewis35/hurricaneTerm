@@ -13,7 +13,7 @@ let checks = 0;
 const check = (label, value) => { assert.ok(value, label); checks++; console.log(`PASS ${label}`); };
 const literal = element => ['autocapitalize', 'autocorrect', 'spellcheck'].map(name => element.getAttribute(name)).join('|') === 'none|off|false';
 w.eval(script);
-check('initial command, AI prompt and editable content use literal input', [...d.querySelectorAll('input,textarea,[contenteditable]')].every(literal));
+check('initial command, text prompt and editable content use literal input', [...d.querySelectorAll('input,textarea,[contenteditable]')].every(literal));
 check('initial values and editable text are preserved', d.querySelector('#command').value === 'sudo ABC' && d.querySelector('#prompt').value === 'MiXeD' && d.querySelector('#editor').textContent === '输入法');
 const wrapper = d.createElement('section');
 wrapper.innerHTML = '<input value="MiXeD" autocorrect="on"><textarea></textarea><div contenteditable=""></div>';
