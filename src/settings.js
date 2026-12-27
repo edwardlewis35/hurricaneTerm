@@ -29,7 +29,7 @@
   const TRIGGER_ACTIONS = [['highlight', '高亮行'], ['bell', '响铃'], ['send', '发送文本']];
 
   const FONT_FAMILIES = [
-    ['', '默认（Source Code Pro / JetBrains Mono）'],
+    ['', T.isWindows() ? '默认（Consolas / Courier New）' : '默认（Source Code Pro / JetBrains Mono）'],
     ['Source Code Pro', 'Source Code Pro'],
     ['JetBrains Mono', 'JetBrains Mono'],
     ['Menlo', 'Menlo (macOS)'],

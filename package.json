@@ -10,7 +10,7 @@
     "test:sftp": "node scripts/sftp-ui-test.mjs",
     "test:controls": "node scripts/common-controls-test.mjs",
     "test:terminal": "node scripts/terminal-regression-test.mjs",
-    "test:appearance": "node scripts/terminal-appearance-test.mjs",
+    "test:appearance": "node scripts/windows-font-test.mjs && node scripts/terminal-appearance-test.mjs",
     "test:layout": "node scripts/layout-regression-test.mjs",
     "test:mac-controls": "node scripts/mac-controls-test.mjs",
     "test:icons": "node scripts/icon-assets-test.mjs",

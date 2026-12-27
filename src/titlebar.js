@@ -17,6 +17,8 @@
     return 'linux';
   }
 
+  document.documentElement.classList.toggle('is-win', platform() === 'win');
+
   function win() {
     if (tauriWin) return tauriWin;
     const w = window.__TAURI__ && window.__TAURI__.window;

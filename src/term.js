@@ -2,6 +2,8 @@
  * Original code (see LICENSE). */
 (function () {
   const T = window.WT;
+  const DEFAULT_MONO_FONT_STACK = '"Source Code Pro", "JetBrains Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace';
+  const WINDOWS_MONO_FONT_STACK = "Consolas, 'Courier New', monospace";
 
   /* ---------- 主题 ----------
    * tabby-dark / tabby-light 的终端 16 色取自 Tabby 上游
@@ -390,11 +392,14 @@
       return promise;
     },
 
-    // 字体栈：设置页可选字体族，中文回退到系统 CJK 等宽
+    // 字体栈：Windows 默认 Consolas → Courier New → 通用等宽；其他平台保留原回退链。
+    // 设置页显式选择的字体优先；Windows 的 Consolas 选项与默认栈去重。
     fontStack() {
       const base = (T.s.fontFamily || '').trim();
-      const fallback = '"Source Code Pro", "JetBrains Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace';
-      return base ? `${base}, ${fallback}` : fallback;
+      const windows = T.isWindows();
+      const fallback = windows ? WINDOWS_MONO_FONT_STACK : DEFAULT_MONO_FONT_STACK;
+      if (!base || (windows && base === 'Consolas')) return fallback;
+      return `${base}, ${fallback}`;
     },
 
     // A live connection's public identity belongs to that PTY, not to the

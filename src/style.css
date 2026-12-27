@@ -53,6 +53,9 @@
   --font-mono: "Source Code Pro", "JetBrains Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace;
 }
 
+/* Windows ships Consolas and Courier New; other platforms keep the original stack. */
+html.is-win { --font-mono: Consolas, 'Courier New', monospace; }
+
 * { box-sizing: border-box; }
 
 /* 原生控件（select 下拉弹层、滚动条、日期等）跟随主题深浅 */

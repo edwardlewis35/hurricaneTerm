@@ -5,6 +5,7 @@ window.WT = (function () {
 
   // 与 package.json / tauri.conf.json / Cargo.toml 同步 bump
   const VERSION = '1.0.2';
+  const isWindows = () => /Windows/i.test(navigator.userAgent || '');
 
   function cmpVer(a, b) {
     const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0);
@@ -15,6 +16,7 @@ window.WT = (function () {
 
   const WT = {
     VERSION,
+    isWindows,
     invoke: (c, a) => core.invoke(c, a),
     listen: (e, cb) => ev.listen(e, cb),
 
