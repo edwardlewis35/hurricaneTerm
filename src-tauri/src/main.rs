@@ -1,6 +1,8 @@
 // hurricaneTerm — Tauri 2 backend: local PTY sessions + fs/state services.
 // Application implementation is Apache-2.0 (see LICENSE). The vendored ZMODEM
 // state machine retains its upstream MIT/Apache-2.0 licenses and patch notice.
+// Avoid an extra console window for Windows release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(unused)]
 
 mod re;
