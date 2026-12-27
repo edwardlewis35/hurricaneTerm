@@ -10,6 +10,7 @@
   'use strict';
 
   const T = window.WT;
+  const isWindows = () => typeof T.isWindows === 'function' ? T.isWindows() : /Windows/i.test(navigator.userAgent || '');
 
   const esc = (s) => String(s == null ? '' : s)
     .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -29,7 +30,7 @@
   const TRIGGER_ACTIONS = [['highlight', '高亮行'], ['bell', '响铃'], ['send', '发送文本']];
 
   const FONT_FAMILIES = [
-    ['', T.isWindows() ? '默认（Consolas / Courier New）' : '默认（Source Code Pro / JetBrains Mono）'],
+    ['', isWindows() ? '默认（Consolas / Courier New）' : '默认（Source Code Pro / JetBrains Mono）'],
     ['Source Code Pro', 'Source Code Pro'],
     ['JetBrains Mono', 'JetBrains Mono'],
     ['Menlo', 'Menlo (macOS)'],

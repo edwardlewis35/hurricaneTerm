@@ -2,6 +2,7 @@
  * Original code (see LICENSE). */
 (function () {
   const T = window.WT;
+  const isWindows = () => typeof T.isWindows === 'function' ? T.isWindows() : /Windows/i.test(navigator.userAgent || '');
   const DEFAULT_MONO_FONT_STACK = '"Source Code Pro", "JetBrains Mono", "Noto Sans Mono CJK SC", ui-monospace, monospace';
   const WINDOWS_MONO_FONT_STACK = "Consolas, 'Courier New', monospace";
 
@@ -396,7 +397,7 @@
     // 设置页显式选择的字体优先；Windows 的 Consolas 选项与默认栈去重。
     fontStack() {
       const base = (T.s.fontFamily || '').trim();
-      const windows = T.isWindows();
+      const windows = isWindows();
       const fallback = windows ? WINDOWS_MONO_FONT_STACK : DEFAULT_MONO_FONT_STACK;
       if (!base || (windows && base === 'Consolas')) return fallback;
       return `${base}, ${fallback}`;

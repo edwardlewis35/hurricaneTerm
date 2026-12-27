@@ -43,9 +43,18 @@ const mac = fixture('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/60
 const macToken = normalize(mac.w.getComputedStyle(mac.d.documentElement).getPropertyValue('--font-mono'));
 check('macOS keeps the original monospace token and terminal fallback', !mac.w.WT.isWindows() && !mac.d.documentElement.classList.contains('is-win') && macToken === normalize(otherStack) && normalize(mac.w.WT.term.fontStack()) === normalize(otherStack));
 check('Non-Windows default label is unchanged', read('settings.js').includes('默认（Source Code Pro / JetBrains Mono）'));
+
+// Older UI fixtures stub only WT.s; font defaults must still work without WT.isWindows.
+const stubDom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { runScripts: 'dangerously', url: 'http://localhost/' });
+const stub = stubDom.window;
+Object.defineProperty(stub.navigator, 'userAgent', { value: 'Mozilla/5.0 (X11; Linux x86_64)', configurable: true });
+stub.WT = { s: { fontFamily: '' } };
+let stubOk = true;
+try { stub.eval(read('term.js')); stub.eval(read('settings.js')); } catch (e) { errors.push(e.message); stubOk = false; }
+check('Minimal WT test stubs keep non-Windows font defaults', stubOk && normalize(stub.WT.term.fontStack()) === normalize(otherStack));
 check('Interactions cause no script errors', errors.length === 0);
 
 for (const [pass, label] of results) console.log(`${pass ? 'PASS' : 'FAIL'} ${label}`);
 console.log(`\n${results.filter(r => r[0]).length}/${results.length} PASS; ${errors.length} JS errors`);
-win.dom.window.close(); mac.dom.window.close();
+win.dom.window.close(); mac.dom.window.close(); stubDom.window.close();
 if (results.some(([pass]) => !pass) || errors.length) process.exitCode = 1;
