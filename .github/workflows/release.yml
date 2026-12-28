@@ -135,6 +135,7 @@ jobs:
         run: |
           npm run prepare-dist
           cargo test --locked --manifest-path src-tauri/Cargo.toml gist_sync::tests
+          cargo test --locked --manifest-path src-tauri/Cargo.toml default_shell_tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml mac_text_input::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml connection_error::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml ssh_live::session_tests
@@ -172,6 +173,10 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
+            本版本修复 Windows 本地终端无法启动：
+            - 本地终端默认 shell 改用系统 COMSPEC（cmd.exe），不再错误调用 Unix 的 /bin/bash
+            - 继承的工作目录失效时回退到用户主目录，避免 CreateProcess 因目录不存在而失败（os error 3）
+
             本版本重点修复 SSH 公钥认证：
             - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效
             - 新增“私钥口令”字段，支持带口令的 OpenSSH 私钥
@@ -205,6 +210,10 @@ jobs:
           releaseName: 'hurricaneTerm ${{ github.ref_name }}'
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
+
+            本版本修复 Windows 本地终端无法启动：
+            - 本地终端默认 shell 改用系统 COMSPEC（cmd.exe），不再错误调用 Unix 的 /bin/bash
+            - 继承的工作目录失效时回退到用户主目录，避免 CreateProcess 因目录不存在而失败（os error 3）
 
             本版本重点修复 SSH 公钥认证：
             - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效

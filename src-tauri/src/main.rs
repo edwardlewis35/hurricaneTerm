@@ -134,7 +134,14 @@ pub struct FsEntry {
 }
 
 fn default_shell() -> String {
-    std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
+    #[cfg(windows)]
+    {
+        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string())
+    }
 }
 
 #[tauri::command]
@@ -173,6 +180,16 @@ fn spawn(
     cb.env("COLORTERM", "truecolor");
     #[cfg(target_os = "macos")]
     pty_child::ensure_utf8_locale(&mut cb);
+
+    // The inherited working directory may have been deleted after launch
+    // (Windows still reports the cached path); spawn would fail with os error 3.
+    // Fall back to the user's home directory so local terminals still start.
+    let inherited_cwd_ok = std::env::current_dir().map(|d| d.is_dir()).unwrap_or(false);
+    if !inherited_cwd_ok {
+        if let Some(home) = dirs::home_dir() {
+            cb.cwd(home);
+        }
+    }
 
     let child = pair.slave.spawn_command(cb).map_err(|e| e.to_string())?;
     drop(pair.slave);
@@ -1250,4 +1267,19 @@ pub fn run() {
 
 fn main() {
     run();
+}
+
+#[cfg(test)]
+mod default_shell_tests {
+    use super::default_shell;
+
+    #[test]
+    fn default_shell_uses_platform_native_fallback() {
+        let shell = default_shell();
+        assert!(!shell.is_empty());
+        #[cfg(windows)]
+        assert!(!shell.contains('/'), "Windows default shell must not be a POSIX path: {shell}");
+        #[cfg(not(windows))]
+        assert!(shell.starts_with('/'), "POSIX default shell must be absolute: {shell}");
+    }
 }
