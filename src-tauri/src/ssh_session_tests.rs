@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-enum Stage { Auth, Pty, Sftp, RejectAuth, RejectPty, RejectShell }
+enum Stage { Auth, Pty, Sftp, RejectAuth, RejectPty, RejectShell, AcceptKey }
 #[derive(Clone, Copy)]
 enum ProxyKind { Socks, Http }
 type Entered = Arc<Mutex<Option<oneshot::Sender<()>>>>;
@@ -33,7 +33,20 @@ impl russh::server::Handler for TestClient {
             return std::future::pending().await;
         }
         if matches!(self.stage, Stage::RejectAuth) { return Ok(Auth::Reject { proceed_with_methods: None, partial_success: false }); }
+        if matches!(self.stage, Stage::AcceptKey) {
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some(russh::MethodSet::from(&[russh::MethodKind::PublicKey][..])),
+                partial_success: false,
+            });
+        }
         Ok(Auth::Accept)
+    }
+    async fn auth_publickey(&mut self, _: &str, _: &russh::keys::PublicKey) -> Result<Auth, Self::Error> {
+        if matches!(self.stage, Stage::AcceptKey) {
+            self.notify_entered();
+            return Ok(Auth::Accept);
+        }
+        Ok(Auth::reject())
     }
     async fn channel_open_session(&mut self, _: Channel<Msg>, reply: ChannelOpenHandle, _: &mut Session) -> Result<(), Self::Error> {
         reply.accept().await;
@@ -87,7 +100,7 @@ async fn session_task(port: u16, root: PathBuf, proxy: ssh_relay::Proxy) -> (
         let _keep_input = input;
         let _keep_resize = resize;
         run(Sink(Arc::new(|_, _, _| {})), "close-fixture".into(),
-            "127.0.0.1".into(), port, "close-fixture-user".into(), None, None,
+            "127.0.0.1".into(), port, "close-fixture-user".into(), None, None, None, None,
             24, 80, root, input_rx, resize_rx, stop_rx, sftp_rx, proxy).await
     });
     (stop, sftp, task)
@@ -198,7 +211,7 @@ async fn capture_failure(host: String, port: u16, root: PathBuf, proxy: ssh_rela
     let (stop, stop_rx) = mpsc::unbounded_channel(); let (requests, request_rx) = mpsc::unbounded_channel();
     let events = Arc::new(Mutex::new(Vec::new())); let collect = events.clone();
     let sink = Sink(Arc::new(move |topic, _, data| { if topic == "connection-error" { collect.lock().unwrap().push(serde_json::from_str(&data).unwrap()); } }));
-    let result = tokio::time::timeout(Duration::from_secs(5), run(sink, "failure-fixture".into(), host, port, "fixture-user".into(), password, key, 24, 80, root, input_rx, resize_rx, stop_rx, request_rx, proxy)).await.expect("failure must be delivered promptly");
+    let result = tokio::time::timeout(Duration::from_secs(5), run(sink, "failure-fixture".into(), host, port, "fixture-user".into(), password, None, key, None, 24, 80, root, input_rx, resize_rx, stop_rx, request_rx, proxy)).await.expect("failure must be delivered promptly");
     drop((input, resize, stop, requests));
     let error = result.expect_err("fixture must reject connection").to_string();
     let events = events.lock().unwrap().clone();
@@ -238,6 +251,127 @@ async fn authentication_failure_includes_missing_key_detail_without_password() {
     server.abort(); assert_eq!(events.len(), 1); assert_eq!(events[0].stage, "authentication"); assert!(events[0].error.contains("私钥")); assert!(events[0].error.contains("missing-private-key")); assert!(!events[0].error.contains(secret));
 }
 
+async fn key_auth_server(scratch: &Scratch) -> (u16, tokio::task::JoinHandle<()>, oneshot::Receiver<()>) {
+    let key = scratch.0.join("key-auth-host-key");
+    assert!(std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&key).status().unwrap().success());
+    let config = russh::server::Config { keys: vec![load_secret_key(key, None).unwrap()], auth_rejection_time: Duration::ZERO, ..Default::default() };
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let entered = Arc::new(Mutex::new(Some(entered_tx)));
+    let task = tokio::spawn(async move { let _ = TestServer { stage: Stage::AcceptKey, entered }.run_on_socket(Arc::new(config), &socket).await; });
+    (port, task, entered_rx)
+}
+
+fn generate_client_key(path: &std::path::Path, passphrase: &str) {
+    assert!(std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", passphrase, "-f"])
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+}
+
+struct KeyAuthRun {
+    task: tokio::task::JoinHandle<Result<(), Box<dyn std::error::Error + Send + Sync>>>,
+    stop: mpsc::UnboundedSender<()>,
+    entered: oneshot::Receiver<()>,
+    server: tokio::task::JoinHandle<()>,
+    _input: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+async fn run_key_auth(scratch: &Scratch, key_path: &std::path::Path, passphrase: Option<&str>) -> KeyAuthRun {
+    let (port, server, entered) = key_auth_server(scratch).await;
+    let (input, input_rx) = mpsc::unbounded_channel();
+    let (_resize, resize_rx) = mpsc::unbounded_channel();
+    let (stop, stop_rx) = mpsc::unbounded_channel();
+    let (_sftp, sftp_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(run(
+        Sink(Arc::new(|_, _, _| {})),
+        "publickey-fixture".into(),
+        "127.0.0.1".into(),
+        port,
+        "fixture-user".into(),
+        None,
+        Some("publickey".into()),
+        Some(key_path.to_string_lossy().into_owned()),
+        passphrase.map(str::to_owned),
+        24,
+        80,
+        scratch.0.clone(),
+        input_rx,
+        resize_rx,
+        stop_rx,
+        sftp_rx,
+        ssh_relay::Proxy::None,
+    ));
+    KeyAuthRun { task, stop, entered, server, _input: input }
+}
+
+#[tokio::test]
+async fn publickey_auth_succeeds_with_explicit_unencrypted_key() {
+    let scratch = Scratch::new();
+    let client_key = scratch.0.join("client-ed25519");
+    generate_client_key(&client_key, "");
+    let mut session = run_key_auth(&scratch, &client_key, None).await;
+    tokio::time::timeout(Duration::from_secs(5), &mut session.entered).await.expect("server must accept the public key promptly").unwrap();
+    session.stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3), session.task).await.unwrap().unwrap();
+    session.server.abort();
+    assert!(result.is_ok(), "public-key session failed: {result:?}");
+}
+
+#[tokio::test]
+async fn encrypted_private_key_uses_passphrase_and_explains_missing_passphrase() {
+    let scratch = Scratch::new();
+    let client_key = scratch.0.join("client-encrypted");
+    let passphrase = "fixture-key-passphrase";
+    generate_client_key(&client_key, passphrase);
+    assert!(load_identity(&client_key, Some(passphrase)).is_ok());
+    let missing = load_identity(&client_key, None).unwrap_err();
+    assert!(missing.contains("口令"), "unexpected load error: {missing}");
+    assert!(!missing.contains(passphrase));
+
+    let mut ok = run_key_auth(&scratch, &client_key, Some(passphrase)).await;
+    tokio::time::timeout(Duration::from_secs(5), &mut ok.entered).await.expect("server must accept the passphrase-protected key promptly").unwrap();
+    ok.stop.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(3), ok.task).await.unwrap().unwrap();
+    ok.server.abort();
+    assert!(result.is_ok(), "encrypted-key session failed: {result:?}");
+
+    let separate = Scratch::new();
+    let mut missing_run = run_key_auth(&separate, &client_key, None).await;
+    let result = tokio::time::timeout(Duration::from_secs(5), missing_run.task).await.unwrap().unwrap();
+    missing_run.server.abort();
+    let error = result.expect_err("encrypted key without passphrase must fail").to_string();
+    assert!(error.contains("私钥") && error.contains("口令"), "unexpected error: {error}");
+    assert!(!error.contains(passphrase));
+}
+
+#[test]
+fn auth_mode_names_are_case_insensitive_and_unknown_values_fall_back_to_auto() {
+    assert_eq!(parse_auth_mode(Some("publickey")), AuthMode::PublicKey);
+    assert_eq!(parse_auth_mode(Some(" Public-Key ")), AuthMode::PublicKey);
+    assert_eq!(parse_auth_mode(Some("password")), AuthMode::Password);
+    assert_eq!(parse_auth_mode(Some("keyboard-interactive")), AuthMode::KeyboardInteractive);
+    assert_eq!(parse_auth_mode(Some("none")), AuthMode::None);
+    assert_eq!(parse_auth_mode(None), AuthMode::Auto);
+    assert_eq!(parse_auth_mode(Some("")), AuthMode::Auto);
+    assert_eq!(parse_auth_mode(Some("bogus")), AuthMode::Auto);
+}
+
+#[test]
+fn default_identity_discovery_prefers_ed25519_and_skips_missing_files() {
+    let home = std::env::temp_dir().join(format!("hurricane-key-discovery-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/id_rsa"), "").unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519"), "").unwrap();
+    std::fs::write(home.join(".ssh/id_ed25519.pub"), "").unwrap();
+    let paths = default_identity_paths_in(&home);
+    assert_eq!(paths, vec![home.join(".ssh/id_ed25519"), home.join(".ssh/id_rsa")]);
+    let _ = std::fs::remove_dir_all(home);
+}
+
 #[tokio::test]
 async fn changed_host_key_has_a_specific_user_visible_reason() {
     let scratch = Scratch::new(); let (port, server) = failure_server(Stage::RejectPty, &scratch).await;
@@ -272,7 +406,7 @@ async fn proxy_status_is_reported_without_echoing_proxy_credentials() {
 #[tokio::test]
 async fn jump_authentication_error_reaches_the_outer_connection() {
     let scratch = Scratch::new(); let (port, server) = failure_server(Stage::RejectAuth, &scratch).await;
-    let spec = crate::jump::JumpSpec { host: "127.0.0.1".into(), port, user: "fixture".into(), password: None, key_path: Some(scratch.0.join("missing-jump-key").to_string_lossy().into()) };
+    let spec = crate::jump::JumpSpec { host: "127.0.0.1".into(), port, user: "fixture".into(), password: None, key_path: Some(scratch.0.join("missing-jump-key").to_string_lossy().into()), key_passphrase: None };
     let proxy = ssh_relay::Proxy::Jump(crate::jump::opener(spec, scratch.0.clone()));
     let (_, events) = capture_failure("target.invalid".into(), 22, scratch.0.clone(), proxy, None, None).await;
     server.abort(); assert_eq!(events.len(), 1); assert_eq!(events[0].stage, "proxy"); assert!(events[0].error.contains("jump auth failed")); assert!(events[0].error.contains("私钥读取失败"));
@@ -283,7 +417,7 @@ async fn user_close_does_not_emit_a_connection_failure() {
     let scratch = Scratch::new(); let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = listener.local_addr().unwrap().port();
     let (_input, input_rx) = mpsc::unbounded_channel(); let (_resize, resize_rx) = mpsc::unbounded_channel(); let (stop, stop_rx) = mpsc::unbounded_channel(); let (_sftp, sftp_rx) = mpsc::unbounded_channel();
     let events = Arc::new(Mutex::new(Vec::new())); let collect = events.clone();
-    let task = tokio::spawn(run(Sink(Arc::new(move |topic, _, data| collect.lock().unwrap().push((topic.to_string(), data)))), "close-no-error".into(), "127.0.0.1".into(), port, "fixture".into(), None, None, 24, 80, scratch.0.clone(), input_rx, resize_rx, stop_rx, sftp_rx, ssh_relay::Proxy::None));
+    let task = tokio::spawn(run(Sink(Arc::new(move |topic, _, data| collect.lock().unwrap().push((topic.to_string(), data)))), "close-no-error".into(), "127.0.0.1".into(), port, "fixture".into(), None, None, None, None, 24, 80, scratch.0.clone(), input_rx, resize_rx, stop_rx, sftp_rx, ssh_relay::Proxy::None));
     let (_stream, _) = listener.accept().await.unwrap(); stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
     assert!(!events.lock().unwrap().iter().any(|(topic, _)| topic == "connection-error"));

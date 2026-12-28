@@ -52,7 +52,7 @@ function key(tab, name, extra = {}) {
   tab.term.textarea.dispatchEvent(ev); return ev;
 }
 function release(tab, name) { tab.term.textarea.dispatchEvent(new w.KeyboardEvent('keyup', { key: name, code: name.length === 1 ? 'Key' + name.toUpperCase() : name, bubbles: true })); }
-const ssh = { name: 'Test SSH', protocol: 'ssh', host: 'server.invalid', user: 'tester', port: 2222, password: 'fixture-only', identityFile: '/tmp/fixture-key', jumpHost: 'gateway.invalid:22' };
+const ssh = { name: 'Test SSH', protocol: 'ssh', host: 'server.invalid', user: 'tester', port: 2222, password: 'fixture-only', auth: 'publickey', identityFile: '/tmp/fixture-key', keyPassphrase: 'fixture-passphrase', jumpHost: 'gateway.invalid:22' };
 try {
   await bootstrap();
   const initialListeners = listenCount;
@@ -77,7 +77,7 @@ try {
   check('R07 Multiple keys/paste while connecting do not start duplicate connects or send input', count('connect_ssh') === beforeConnect + 1 && writes().length === beforeKeyWrites);
   await until(() => text(tab).includes('正在重新连接'));
   const connectArgs = calls.filter(([c]) => c === 'connect_ssh').at(-1)[1];
-  check('R08 Retry reuses the original host/user/port/key/jump settings and current dimensions', connectArgs.host === ssh.host && connectArgs.user === ssh.user && connectArgs.port === 2222 && connectArgs.keyPath === ssh.identityFile && connectArgs.jumpHost === ssh.jumpHost && connectArgs.rows === tab.term.rows && connectArgs.cols === tab.term.cols);
+  check('R08 Retry reuses the original host/user/port/auth/key/passphrase/jump settings and current dimensions', connectArgs.host === ssh.host && connectArgs.user === ssh.user && connectArgs.port === 2222 && connectArgs.auth === ssh.auth && connectArgs.keyPath === ssh.identityFile && connectArgs.keyPassphrase === ssh.keyPassphrase && connectArgs.jumpHost === ssh.jumpHost && connectArgs.rows === tab.term.rows && connectArgs.cols === tab.term.cols);
   resolveConnect('replacement-ssh'); await until(() => !tab._reconnecting); interceptor = null;
   await until(() => text(tab).includes('连接请求已发送'));
   check('R09 Successful reconnect changes only native identity and preserves workspace/tab metadata', tab.id === stable && tab.ptyId === 'replacement-ssh' && tab.term === terminal && tab.wrap === wrap && tab.pinned && tab.title === 'Pinned session' && tab.color === '#ffffff' && TM.displayOrder().length === 1);

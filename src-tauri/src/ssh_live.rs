@@ -34,7 +34,7 @@ use russh::client::{self, AuthResult, Config, Handler};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg};
-use russh::{ChannelMsg, Disconnect};
+use russh::{ChannelMsg, Disconnect, MethodKind};
 use std::io;
 use std::io::Write;
 use std::path::PathBuf;
@@ -201,6 +201,286 @@ fn auth_code(r: &AuthResult) -> i32 {
     }
 }
 
+/// 用户在机器配置里选择的认证方式。空值/未知值保持旧的自动顺序。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AuthMode {
+    Auto,
+    None,
+    PublicKey,
+    Password,
+    KeyboardInteractive,
+}
+
+pub(crate) fn parse_auth_mode(value: Option<&str>) -> AuthMode {
+    match value.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        "none" => AuthMode::None,
+        "publickey" | "public-key" | "public_key" | "key" => AuthMode::PublicKey,
+        "password" => AuthMode::Password,
+        "keyboard-interactive" | "keyboard_interactive" | "kbi" => AuthMode::KeyboardInteractive,
+        _ => AuthMode::Auto,
+    }
+}
+
+/// `~/.ssh` 下按 OpenSSH 习惯顺序排列、且当前存在的默认私钥。
+fn default_identity_paths_in(home: &std::path::Path) -> Vec<PathBuf> {
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .iter()
+        .map(|name| home.join(".ssh").join(name))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn has_explicit_key_path(key_path: Option<&str>) -> bool {
+    key_path.map(str::trim).is_some_and(|path| !path.is_empty())
+}
+
+fn identity_paths(key_path: Option<&str>) -> Vec<PathBuf> {
+    match key_path.map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => vec![expand(path)],
+        None => dirs::home_dir()
+            .map(|home| default_identity_paths_in(&home))
+            .unwrap_or_default(),
+    }
+}
+
+/// RSA 密钥按现代→兼容顺序尝试签名算法；其他类型忽略 hash_alg。
+fn publickey_hash_algs(algorithm: russh::keys::Algorithm) -> &'static [Option<HashAlg>] {
+    if algorithm.is_rsa() {
+        &[Some(HashAlg::Sha512), Some(HashAlg::Sha256), None]
+    } else {
+        &[None]
+    }
+}
+
+fn load_identity(path: &std::path::Path, passphrase: Option<&str>) -> Result<russh::keys::PrivateKey, String> {
+    match load_secret_key(path, passphrase) {
+        Ok(key) => Ok(key),
+        Err(russh::keys::Error::KeyIsEncrypted) => Err("私钥已加密，请填写私钥口令".to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+const MAX_PUBLICKEY_ATTEMPTS: usize = 5;
+
+pub(crate) struct PublicKeyAuthOutcome {
+    pub success: bool,
+    pub partial: bool,
+    pub attempts: Vec<(&'static str, i32)>,
+    pub failures: Vec<String>,
+    publickey_allowed: bool,
+    attempts_made: usize,
+}
+
+impl PublicKeyAuthOutcome {
+    fn new() -> Self {
+        Self {
+            success: false,
+            partial: false,
+            attempts: Vec::new(),
+            failures: Vec::new(),
+            publickey_allowed: true,
+            attempts_made: 0,
+        }
+    }
+
+    fn can_continue(&self) -> bool {
+        !self.success && !self.partial && self.publickey_allowed && self.attempts_made < MAX_PUBLICKEY_ATTEMPTS
+    }
+
+    fn record(&mut self, result: &AuthResult) {
+        self.attempts.push(("publickey", auth_code(result)));
+        self.attempts_made += 1;
+        match result {
+            AuthResult::Success => self.success = true,
+            AuthResult::Failure { partial_success: true, .. } => self.partial = true,
+            AuthResult::Failure { remaining_methods, .. } => {
+                // 服务器不再提供 publickey 时停止后续尝试，避免触发 MaxAuthTries 锁禁。
+                if !remaining_methods.iter().any(|method| *method == MethodKind::PublicKey) {
+                    self.publickey_allowed = false;
+                }
+            }
+        }
+    }
+}
+
+async fn try_agent_identities<S>(
+    session: &mut client::Handle<WtHandler>,
+    user: &str,
+    agent: &mut russh::keys::agent::client::AgentClient<S>,
+    outcome: &mut PublicKeyAuthOutcome,
+) -> Result<(), BoxError>
+where
+    S: russh::keys::agent::client::AgentStream + Unpin + Send,
+{
+    use russh::keys::agent::AgentIdentity;
+
+    let identities = match agent.request_identities().await {
+        Ok(identities) => identities,
+        Err(error) => {
+            outcome.failures.push(format!("ssh-agent 身份读取失败：{error}"));
+            return Ok(());
+        }
+    };
+    for identity in identities {
+        if !outcome.can_continue() {
+            break;
+        }
+        let (label, algorithm) = match &identity {
+            AgentIdentity::PublicKey { key, comment } => {
+                let fingerprint = key.fingerprint(HashAlg::Sha256);
+                (agent_label(&fingerprint.to_string(), comment), key.algorithm())
+            }
+            AgentIdentity::Certificate { certificate, comment } => {
+                let fingerprint = certificate.public_key().fingerprint(HashAlg::Sha256);
+                (agent_label(&fingerprint.to_string(), comment), certificate.algorithm())
+            }
+        };
+        let mut denied = false;
+        for hash_alg in publickey_hash_algs(algorithm) {
+            if !outcome.can_continue() {
+                break;
+            }
+            let result = match &identity {
+                AgentIdentity::PublicKey { key, .. } => {
+                    session.authenticate_publickey_with(user, key.clone(), *hash_alg, agent).await
+                }
+                AgentIdentity::Certificate { certificate, .. } => {
+                    session.authenticate_certificate_with(user, certificate.clone(), *hash_alg, agent).await
+                }
+            };
+            match result {
+                Ok(result) => {
+                    outcome.record(&result);
+                    if outcome.success || outcome.partial {
+                        return Ok(());
+                    }
+                    denied = true;
+                }
+                Err(error) => {
+                    outcome.failures.push(format!("ssh-agent 签名失败（{label}）：{error}"));
+                    return Ok(());
+                }
+            }
+        }
+        if denied {
+            outcome.failures.push(format!("服务器拒绝公钥认证（{label}）"));
+        }
+    }
+    Ok(())
+}
+
+fn agent_label(fingerprint: &str, comment: &str) -> String {
+    if comment.is_empty() {
+        format!("ssh-agent {fingerprint}")
+    } else {
+        format!("ssh-agent {fingerprint}（{comment}）")
+    }
+}
+
+#[cfg(unix)]
+async fn publickey_from_agent(
+    session: &mut client::Handle<WtHandler>,
+    user: &str,
+    outcome: &mut PublicKeyAuthOutcome,
+) -> Result<(), BoxError> {
+    use russh::keys::agent::client::AgentClient;
+
+    let mut agent = match AgentClient::connect_env().await {
+        Ok(agent) => agent,
+        Err(_) => return Ok(()), // 没有运行 ssh-agent / 未设置 SSH_AUTH_SOCK：跳过
+    };
+    try_agent_identities(session, user, &mut agent, outcome).await
+}
+
+#[cfg(windows)]
+async fn publickey_from_agent(
+    session: &mut client::Handle<WtHandler>,
+    user: &str,
+    outcome: &mut PublicKeyAuthOutcome,
+) -> Result<(), BoxError> {
+    use russh::keys::agent::client::AgentClient;
+
+    let mut agent = match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+        Ok(agent) => agent,
+        Err(_) => return Ok(()), // Windows OpenSSH agent 未运行：跳过
+    };
+    try_agent_identities(session, user, &mut agent, outcome).await
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn publickey_from_agent(
+    _session: &mut client::Handle<WtHandler>,
+    _user: &str,
+    _outcome: &mut PublicKeyAuthOutcome,
+) -> Result<(), BoxError> {
+    Ok(())
+}
+
+/// 按选择好的私钥（或默认发现顺序）尝试 publickey 认证；返回每次尝试与服务端拒绝原因。
+pub(crate) async fn authenticate_publickey_candidates(
+    session: &mut client::Handle<WtHandler>,
+    user: &str,
+    key_path: Option<&str>,
+    passphrase: Option<&str>,
+) -> Result<PublicKeyAuthOutcome, BoxError> {
+    let mut outcome = PublicKeyAuthOutcome::new();
+
+    // 未显式指定私钥路径时，先尝试 ssh-agent 中已加载的身份（受口令保护的密钥常由 agent 解锁）。
+    if !has_explicit_key_path(key_path) {
+        publickey_from_agent(session, user, &mut outcome).await?;
+        if !outcome.can_continue() {
+            return Ok(outcome);
+        }
+    }
+
+    let paths = identity_paths(key_path);
+    if paths.is_empty() {
+        outcome.failures.push("未找到默认私钥（~/.ssh/id_ed25519、~/.ssh/id_ecdsa、~/.ssh/id_rsa），也未发现可用的 ssh-agent 身份".into());
+        return Ok(outcome);
+    }
+
+    for path in paths {
+        if !outcome.can_continue() {
+            break;
+        }
+        let label = path.display().to_string();
+        let pass = passphrase.map(str::to_owned);
+        let load_path = path.clone();
+        let loaded = tokio::task::spawn_blocking(move || load_identity(&load_path, pass.as_deref()))
+            .await
+            .map_err(|error| Box::new(error) as BoxError)?;
+        let key = match loaded {
+            Ok(key) => key,
+            Err(detail) => {
+                outcome.failures.push(format!("无法读取私钥 {label}：{detail}"));
+                continue;
+            }
+        };
+        let algorithm = key.algorithm();
+        let key = Arc::new(key);
+        let mut denied = false;
+        for hash_alg in publickey_hash_algs(algorithm) {
+            if !outcome.can_continue() {
+                break;
+            }
+            let pk = PrivateKeyWithHashAlg::new(key.clone(), *hash_alg);
+            let result = session
+                .authenticate_publickey(user, pk)
+                .await
+                .map_err(|error| Box::new(error) as BoxError)?;
+            outcome.record(&result);
+            if outcome.success || outcome.partial {
+                return Ok(outcome);
+            }
+            denied = true;
+        }
+        if denied {
+            outcome.failures.push(format!("服务器拒绝公钥认证（{label}）"));
+        }
+    }
+    Ok(outcome)
+}
+
 pub fn spawn_session(
     app: AppHandle,
     id: String,
@@ -208,7 +488,9 @@ pub fn spawn_session(
     port: u16,
     user: String,
     password: Option<String>,
+    auth: Option<String>,
     key_path: Option<String>,
+    key_passphrase: Option<String>,
     rows: u16,
     cols: u16,
     config_dir: PathBuf,
@@ -247,7 +529,9 @@ pub fn spawn_session(
             port,
             user,
             password,
+            auth,
             key_path,
+            key_passphrase,
             rows,
             cols,
             config_dir,
@@ -279,7 +563,9 @@ pub async fn run(
     port: u16,
     user: String,
     password: Option<String>,
+    auth: Option<String>,
     key_path: Option<String>,
+    key_passphrase: Option<String>,
     rows: u16,
     cols: u16,
     config_dir: PathBuf,
@@ -294,10 +580,11 @@ pub async fn run(
     // established shell's select loop.
     let mut secrets = connection_error::proxy_secrets(&proxy);
     if let Some(password) = &password { secrets.push(password.clone()); }
+    if let Some(passphrase) = &key_passphrase { secrets.push(passphrase.clone()); }
     let result = tokio::select! {
         biased;
         _ = stop_rx.recv() => return Ok(()),
-        result = run_session(app.clone(), id.clone(), host, port, user, password, key_path,
+        result = run_session(app.clone(), id.clone(), host, port, user, password, auth, key_path, key_passphrase,
             rows, cols, config_dir, in_rx, rz_rx, sftp_rx, proxy) => result,
     };
     if let Err(error) = &result {
@@ -326,7 +613,9 @@ async fn run_session(
     port: u16,
     user: String,
     password: Option<String>,
+    auth: Option<String>,
     key_path: Option<String>,
+    key_passphrase: Option<String>,
     rows: u16,
     cols: u16,
     config_dir: PathBuf,
@@ -388,53 +677,70 @@ async fn run_session(
     };
     log(&app, &id, format!("已连接 {host}:{port} (ssh-2)"));
 
-    // —— 认证序列：none -> publickey -> password -> keyboard-interactive ——
+    // —— 认证：按用户选择的方式执行；空值保持旧的自动顺序 ——
+    let auth_mode = parse_auth_mode(auth.as_deref());
     let mut authed = false;
+    let mut partial_success = false;
     let mut steps: Vec<(&'static str, i32)> = Vec::new();
-    let mut auth_failures = Vec::new();
+    let mut auth_failures: Vec<String> = Vec::new();
     let auth_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
 
+    // 先做 none 探测：某些服务器无需认证，同时可获知后续可用的认证方式。
     let r = phase(auth_deadline, "authentication", format!("SSH 认证协商失败 {user}@{host}"), session.authenticate_none(&user)).await?;
     let code = auth_code(&r);
     steps.push(("none", code));
     if code == 0 {
         authed = true;
+    } else if code == 2 {
+        partial_success = true;
     }
 
-    if !authed {
-        if let Some(kp) = &key_path {
-            let key_path = expand(kp);
-            let key_label = key_path.display().to_string();
-            match phase(auth_deadline, "authentication", "SSH 私钥读取任务失败", tokio::task::spawn_blocking(move || load_secret_key(key_path, None))).await? {
-                Ok(key) => {
-                    let pk = PrivateKeyWithHashAlg::new(Arc::new(key), Some(HashAlg::Sha512));
-                    let r = phase(auth_deadline, "authentication", "SSH 公钥认证失败", session.authenticate_publickey(&user, pk)).await?;
-                    let code = auth_code(&r);
-                    steps.push(("publickey", code));
-                    if code == 0 {
-                        authed = true;
-                    } else {
-                        auth_failures.push(format!("服务器拒绝公钥认证（{key_label}）"));
-                    }
+    if !authed && matches!(auth_mode, AuthMode::Auto | AuthMode::PublicKey) {
+        let key_label = format!("SSH 公钥认证失败 {user}@{host}");
+        let outcome = match tokio::time::timeout_at(
+            auth_deadline,
+            authenticate_publickey_candidates(&mut session, &user, key_path.as_deref(), key_passphrase.as_deref()),
+        ).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => return Err(connection_error::context("authentication", key_label, error)),
+            Err(_) => return Err(connection_error::failure("authentication", key_label, "操作超时")),
+        };
+        steps.extend(outcome.attempts);
+        auth_failures.extend(outcome.failures);
+        if outcome.success {
+            authed = true;
+        }
+        if outcome.partial {
+            partial_success = true;
+        }
+    }
+
+    if !authed && matches!(auth_mode, AuthMode::Auto | AuthMode::Password) {
+        match &password {
+            Some(pw) => {
+                let r = phase(auth_deadline, "authentication", "SSH 用户名/密码认证失败", session.authenticate_password(&user, pw)).await?;
+                let code = auth_code(&r);
+                steps.push(("password", code));
+                if code == 0 {
+                    authed = true;
+                } else if code == 2 {
+                    partial_success = true;
+                } else {
+                    auth_failures.push("服务器拒绝用户名/密码认证".into());
                 }
-                Err(e) => {
-                    steps.push(("publickey", -1));
-                    auth_failures.push(format!("无法读取私钥 {key_label}：{e}"));
+            }
+            None => {
+                if auth_mode == AuthMode::Password {
+                    auth_failures.push("未配置 SSH 密码".into());
                 }
             }
         }
     }
 
-    if !authed {
-        if let Some(pw) = &password {
-            let r = phase(auth_deadline, "authentication", "SSH 用户名/密码认证失败", session.authenticate_password(&user, pw)).await?;
-            let code = auth_code(&r);
-            steps.push(("password", code));
-            if code == 0 {
-                authed = true;
-            } else if code == 1 {
-                auth_failures.push("服务器拒绝用户名/密码认证".into());
-                // keyboard-interactive 兜底（op=3）：start -> 逐轮应答
+    if !authed && matches!(auth_mode, AuthMode::Auto | AuthMode::Password | AuthMode::KeyboardInteractive) {
+        match &password {
+            Some(pw) => {
+                // keyboard-interactive（start -> 逐轮应答），复用配置的密码应答所有提示
                 use russh::client::KeyboardInteractiveAuthResponse as Kbi;
                 let mut resp = phase(auth_deadline, "authentication", "SSH 交互认证协商失败", session.authenticate_keyboard_interactive_start(&user, None)).await?;
                 let mut code2 = 1i32;
@@ -450,9 +756,13 @@ async fn run_session(
                 }
                 steps.push(("keyboard-interactive", code2));
                 if code2 == 0 { authed = true; }
+                else if code2 == 2 { partial_success = true; }
                 else { auth_failures.push("服务器拒绝 keyboard-interactive 认证".into()); }
-            } else {
-                auth_failures.push("服务器要求额外认证步骤（partial success）".into());
+            }
+            None => {
+                if auth_mode == AuthMode::KeyboardInteractive {
+                    auth_failures.push("未配置用于 keyboard-interactive 应答的密码".into());
+                }
             }
         }
     }
@@ -466,7 +776,18 @@ async fn run_session(
         );
     }
     if !authed {
-        if auth_failures.is_empty() { auth_failures.push("服务器未接受免密认证，未提供可用的私钥或密码".into()); }
+        if partial_success {
+            auth_failures.push("服务器要求额外认证步骤（partial success）".into());
+        }
+        if auth_failures.is_empty() {
+            auth_failures.push(match auth_mode {
+                AuthMode::None => "服务器拒绝免密认证".into(),
+                AuthMode::PublicKey => "未找到可用的私钥，或服务器未接受公钥认证".into(),
+                AuthMode::Password => "服务器未接受密码认证".into(),
+                AuthMode::KeyboardInteractive => "服务器未接受 keyboard-interactive 认证".into(),
+                AuthMode::Auto => "服务器未接受免密认证，未提供可用的私钥或密码".into(),
+            });
+        }
         return Err(connection_error::failure("authentication", format!("SSH 认证失败 {user}@{host}"), auth_failures.join("；")));
     }
 
@@ -475,6 +796,7 @@ async fn run_session(
     // which must never cause a saved username/password or Enter to be sent.
     // Shell input below comes only from the explicit input channel.
     drop(password);
+    drop(key_passphrase);
 
     // —— shell 通道 ——
     let chan = phase(tokio::time::Instant::now() + std::time::Duration::from_secs(10), "channel", "SSH 会话通道打开失败", session.channel_open_session()).await?;
@@ -1238,10 +1560,14 @@ mod shell_input_safety_tests {
             observed.lock().unwrap().push((topic.to_owned(), data.clone()));
             let _ = events.send((topic.to_owned(), data));
         }));
+        let auth = match mode {
+            AuthMode::Password => "password",
+            AuthMode::KeyboardInteractive => "keyboard-interactive",
+        };
         let client = tokio::spawn(run(sink, format!("input-safety-{}", uuid::Uuid::new_v4()), "127.0.0.1".into(), port,
-            USER.into(), Some(SECRET.into()), None, 24, 80, scratch.0.clone(), input_rx, resize_rx, stop_rx, sftp_rx, ssh_relay::Proxy::None));
+            USER.into(), Some(SECRET.into()), Some(auth.into()), None, None, 24, 80, scratch.0.clone(), input_rx, resize_rx, stop_rx, sftp_rx, ssh_relay::Proxy::None));
         let (channel, handle) = tokio::time::timeout(Duration::from_secs(5), ready_rx).await.expect("real SSH authentication and shell setup succeed").unwrap();
-        assert!(password_seen.load(Ordering::SeqCst), "saved credential must still work for SSH password authentication");
+        assert_eq!(password_seen.load(Ordering::SeqCst), matches!(mode, AuthMode::Password), "only the password mode should attempt password authentication");
         assert_eq!(keyboard_seen.load(Ordering::SeqCst), matches!(mode, AuthMode::KeyboardInteractive));
 
         let prompts = [
@@ -1484,7 +1810,9 @@ mod e2e {
                 22,
                 user,
                 None,
+                None,
                 Some(key),
+                None,
                 24,
                 80,
                 dir,
@@ -1534,7 +1862,7 @@ mod e2e {
 
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         let h = rt.spawn(async move {
-            run(sink, "sftp-e2e".into(), "127.0.0.1".into(), 22, user, None, Some(key),
+            run(sink, "sftp-e2e".into(), "127.0.0.1".into(), 22, user, None, None, Some(key), None,
                 24, 80, dir, in_rx, rz_rx, stop_rx, srx, ssh_relay::Proxy::None).await
         });
         std::thread::sleep(std::time::Duration::from_secs(2));

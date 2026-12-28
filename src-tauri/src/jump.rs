@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg};
 use russh::ChannelMsg;
 
 use crate::ssh_live;
@@ -27,6 +26,7 @@ pub struct JumpSpec {
     pub user: String,
     pub password: Option<String>,
     pub key_path: Option<String>,
+    pub key_passphrase: Option<String>,
 }
 
 /// 解析 user@host[:port] / user@[IPv6]:port；非法返回 None，调用方必须拒绝。
@@ -65,6 +65,7 @@ pub fn parse_spec(raw: &str, default_user: &str) -> Option<JumpSpec> {
         user,
         password: None,
         key_path: None,
+        key_passphrase: None,
     })
 }
 
@@ -158,19 +159,26 @@ async fn pump(
         .success();
     let mut key_failure = String::new();
     if !authed {
-        let kp = spec.key_path.clone().or_else(|| {
-            std::env::var("HOME").ok().map(|h| format!("{h}/.ssh/id_ed25519"))
-        });
-        if let Some(kp) = kp {
-            match load_secret_key(expand(&kp), None) {
-                Ok(key) => {
-                    let pk = PrivateKeyWithHashAlg::new(Arc::new(key), Some(HashAlg::Sha512));
-                    authed = tokio::time::timeout_at(deadline, session.authenticate_publickey(&spec.user, pk))
-                        .await.map_err(|_| ioe("跳板机公钥认证超时"))?
-                        .map_err(|error| ioe(format!("跳板机公钥认证失败：{error}")))?
-                        .success();
-                },
-                Err(error) => { key_failure = format!("；私钥读取失败：{error}"); }
+        match tokio::time::timeout_at(
+            deadline,
+            ssh_live::authenticate_publickey_candidates(
+                &mut session,
+                &spec.user,
+                spec.key_path.as_deref(),
+                spec.key_passphrase.as_deref(),
+            ),
+        ).await {
+            Err(_) => return Err(ioe("跳板机公钥认证超时")),
+            Ok(Err(error)) => return Err(ioe(format!("跳板机公钥认证失败：{error}"))),
+            Ok(Ok(outcome)) => {
+                authed = outcome.success;
+                for failure in outcome.failures {
+                    if let Some(detail) = failure.strip_prefix("无法读取私钥 ") {
+                        key_failure.push_str(&format!("；私钥读取失败：{detail}"));
+                    } else {
+                        key_failure.push_str(&format!("；{failure}"));
+                    }
+                }
             }
         }
     }
@@ -252,15 +260,6 @@ async fn pump(
     // session 在此作用域结束前保持存活，通道随之关闭
     drop(session);
     Ok(())
-}
-
-fn expand(p: &str) -> String {
-    if let Some(rest) = p.strip_prefix("~/") {
-        if let Ok(h) = std::env::var("HOME") {
-            return format!("{h}/{rest}");
-        }
-    }
-    p.to_string()
 }
 
 #[cfg(test)]

@@ -172,7 +172,12 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本移除全部 AI 功能（AI 助手、运维 Agent、长期记忆及运行框架），专注于终端与文件传输。旧版遗留的本地 AI 数据不再被读取或使用。
+            本版本重点修复 SSH 公钥认证：
+            - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效
+            - 新增“私钥口令”字段，支持带口令的 OpenSSH 私钥
+            - 私钥路径留空时支持 ssh-agent 与 ~/.ssh/id_ed25519 → id_ecdsa → id_rsa 自动发现
+            - RSA 密钥支持 rsa-sha2-512 → rsa-sha2-256 → ssh-rsa 回退；跳板机复用同一套公钥逻辑
+            - 私钥口令仅保存在本机配置，不同步到 Gist，且不会出现在连接错误中
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`
@@ -201,7 +206,12 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本移除全部 AI 功能（AI 助手、运维 Agent、长期记忆及运行框架），专注于终端与文件传输。旧版遗留的本地 AI 数据不再被读取或使用。
+            本版本重点修复 SSH 公钥认证：
+            - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效
+            - 新增“私钥口令”字段，支持带口令的 OpenSSH 私钥
+            - 私钥路径留空时支持 ssh-agent 与 ~/.ssh/id_ed25519 → id_ecdsa → id_rsa 自动发现
+            - RSA 密钥支持 rsa-sha2-512 → rsa-sha2-256 → ssh-rsa 回退；跳板机复用同一套公钥逻辑
+            - 私钥口令仅保存在本机配置，不同步到 Gist，且不会出现在连接错误中
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`

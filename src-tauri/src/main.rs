@@ -113,6 +113,8 @@ pub struct Session {
     #[serde(default)]
     pub identity_file: String,
     #[serde(default)]
+    pub key_passphrase: String,
+    #[serde(default)]
     pub color: String,
     #[serde(default)]
     pub last_used: i64,
@@ -344,7 +346,9 @@ fn connect_ssh(
     port: Option<u16>,
     user: Option<String>,
     password: Option<String>,
+    auth: Option<String>,
     key_path: Option<String>,
+    key_passphrase: Option<String>,
     proxy_type: Option<String>,
     proxy_host: Option<String>,
     proxy_port: Option<u16>,
@@ -382,6 +386,7 @@ fn connect_ssh(
             Some(mut spec) => {
                 spec.password = password.clone().filter(|p| !p.is_empty());
                 spec.key_path = key_path.clone().filter(|k| !k.is_empty());
+                spec.key_passphrase = key_passphrase.clone().filter(|p| !p.is_empty());
                 ssh_relay::Proxy::Jump(jump::opener(spec, config_dir.clone()))
             }
             None => proxy,
@@ -393,11 +398,10 @@ fn connect_ssh(
     let user = user.filter(|u| !u.is_empty()).unwrap_or_else(|| {
         std::env::var("USER").unwrap_or_else(|_| "root".into())
     });
-    // 默认密钥：~/.ssh/id_ed25519（自动发现）
-    let key = key_path.filter(|k| !k.is_empty()).or_else(|| {
-        let h = std::env::var("HOME").ok()?;
-        Some(format!("{h}/.ssh/id_ed25519"))
-    });
+    // 私钥留空时由 ssh_live 按 ~/.ssh 默认密钥与 ssh-agent 自动发现。
+    let key = key_path.filter(|k| !k.is_empty());
+    let key_passphrase = key_passphrase.filter(|p| !p.is_empty());
+    let auth = auth.filter(|a| !a.is_empty());
     let ctl = ssh_live::spawn_session(
         app.clone(),
         id.clone(),
@@ -405,7 +409,9 @@ fn connect_ssh(
         port.unwrap_or(22),
         user,
         password.filter(|p| !p.is_empty()),
+        auth,
         key,
+        key_passphrase,
         rows,
         cols,
         config_dir,

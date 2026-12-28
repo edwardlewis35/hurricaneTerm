@@ -21,7 +21,7 @@
   const PROTO_OPTS = [['local', '本地'], ['ssh', 'SSH'], ['telnet', 'Telnet'], ['serial', '串口'], ['tcp', 'TCP']];
   // 与 tabbar.js 的标签色板保持同一组，profile 颜色 = 标签颜色
   const COLORS = ['#d9534f', '#f0ad4e', '#ffd500', '#5cb85c', '#5bc0de', '#0275d8', '#4fadff', '#ff5b77', '#613d7c'];
-  const AUTH_OPTS = [['publickey', 'publickey（密钥）'], ['password', 'password（密码）'], ['keyboard-interactive', 'keyboard-interactive'], ['none', 'none（不认证）']];
+  const AUTH_OPTS = [['publickey', 'publickey（密钥）'], ['password', 'password（密码）'], ['keyboard-interactive', 'keyboard-interactive'], ['none', 'none（不认证）'], ['auto', 'auto（依次尝试）']];
   const PROXY_OPTS = [['', '无'], ['Socks5', 'Socks5'], ['Http', 'Http'], ['ProxyCommand', 'ProxyCommand']];
   const BAUD_OPTS = ['9600', '19200', '38400', '57600', '115200', '230400', '460800', '921600'];
   const PARITY_OPTS = [['None', '无 (None)'], ['Odd', '奇 (Odd)'], ['Even', '偶 (Even)'], ['Mark', '标 (Mark)'], ['Space', '空 (Space)']];
@@ -315,7 +315,8 @@
       h += sel('认证方式', 'auth', AUTH_OPTS, d.auth || 'publickey');
       h += fld('密码', 'password', d.password, '（password / keyboard-interactive 时使用）', 'password');
       h += fld('私钥路径', 'identityFile', d.identityFile, '~/.ssh/id_ed25519');
-      h += hint('留空默认 ~/.ssh/id_ed25519');
+      h += fld('私钥口令', 'keyPassphrase', d.keyPassphrase, '（私钥有口令时填写，可留空）', 'password');
+      h += hint('私钥路径留空时自动尝试 ~/.ssh/id_ed25519、id_ecdsa、id_rsa 与 ssh-agent；私钥口令仅保存在本机配置');
       h += fld('跳板机', 'jumpHost', d.jumpHost, 'user@bastion.example:22');
       h += sect('代理');
       h += proxyFields(d);
