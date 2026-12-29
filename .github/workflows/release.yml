@@ -127,6 +127,7 @@ jobs:
           npm run test:reconnect
           npm run test:text-input
           npm run test:connections
+          npm run test:tab-drag
           npm run test:connection-feedback
           npm run test:modem
           npm run test:transfer-queue
@@ -173,16 +174,13 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本修复 Windows 本地终端无法启动：
-            - 本地终端默认 shell 改用系统 COMSPEC（cmd.exe），不再错误调用 Unix 的 /bin/bash
-            - 继承的工作目录失效时回退到用户主目录，避免 CreateProcess 因目录不存在而失败（os error 3）
-
-            本版本重点修复 SSH 公钥认证：
-            - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效
-            - 新增“私钥口令”字段，支持带口令的 OpenSSH 私钥
-            - 私钥路径留空时支持 ssh-agent 与 ~/.ssh/id_ed25519 → id_ecdsa → id_rsa 自动发现
-            - RSA 密钥支持 rsa-sha2-512 → rsa-sha2-256 → ssh-rsa 回退；跳板机复用同一套公钥逻辑
-            - 私钥口令仅保存在本机配置，不同步到 Gist，且不会出现在连接错误中
+            本版本新增浏览器式连接标签拖拽排序：
+            - 按住标签横向拖动即可重新排列，与浏览器标签页操作一致
+            - 被拖标签抬升为悬浮卡片（主题色描边 + 圆角 + 投影），兄弟标签平滑让位
+            - 拖到标签栏两端自动滚动，支持跨屏排序；Esc 或窗口失焦取消还原
+            - 固定标签只在固定组内排序；右键菜单新增「左移 / 右移标签」键盘可达入口
+            - 点击激活、中键关闭、双击改名、右键菜单等原有交互不受影响
+            - 新增 33 项拖拽回归测试（npm run test:tab-drag）并纳入 CI 门禁
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`
@@ -211,16 +209,13 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本修复 Windows 本地终端无法启动：
-            - 本地终端默认 shell 改用系统 COMSPEC（cmd.exe），不再错误调用 Unix 的 /bin/bash
-            - 继承的工作目录失效时回退到用户主目录，避免 CreateProcess 因目录不存在而失败（os error 3）
-
-            本版本重点修复 SSH 公钥认证：
-            - 机器配置的认证方式（publickey / password / keyboard-interactive / none / auto）现在真正生效
-            - 新增“私钥口令”字段，支持带口令的 OpenSSH 私钥
-            - 私钥路径留空时支持 ssh-agent 与 ~/.ssh/id_ed25519 → id_ecdsa → id_rsa 自动发现
-            - RSA 密钥支持 rsa-sha2-512 → rsa-sha2-256 → ssh-rsa 回退；跳板机复用同一套公钥逻辑
-            - 私钥口令仅保存在本机配置，不同步到 Gist，且不会出现在连接错误中
+            本版本新增浏览器式连接标签拖拽排序：
+            - 按住标签横向拖动即可重新排列，与浏览器标签页操作一致
+            - 被拖标签抬升为悬浮卡片（主题色描边 + 圆角 + 投影），兄弟标签平滑让位
+            - 拖到标签栏两端自动滚动，支持跨屏排序；Esc 或窗口失焦取消还原
+            - 固定标签只在固定组内排序；右键菜单新增「左移 / 右移标签」键盘可达入口
+            - 点击激活、中键关闭、双击改名、右键菜单等原有交互不受影响
+            - 新增 33 项拖拽回归测试（npm run test:tab-drag）并纳入 CI 门禁
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`
