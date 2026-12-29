@@ -20,6 +20,7 @@
     "test:gist": "node scripts/gist-sync-test.mjs",
     "test:reconnect": "node scripts/reconnect-regression-test.mjs",
     "test:connections": "node scripts/connection-menu-test.mjs",
+    "test:tab-drag": "node scripts/tab-drag-test.mjs",
     "test:connection-feedback": "node scripts/connection-feedback-test.mjs",
     "test:text-input": "node scripts/native-text-input-test.mjs",
     "test:modem": "node scripts/modem-ui-test.mjs",

@@ -4,6 +4,12 @@
  * 0.7.0 改版：标签栏内嵌无边框标题栏；圆角无边框标签，活动标签底色与终端区连成一体；
  *            emoji 图标换成内联 SVG；浮层菜单样式上移到 style.css 统一管理。
  *
+ * 浏览器式横向拖拽排序（替代旧 HTML5 拖拽的插入线方案）：
+ *   按住标签横拖超过 4px 即抓取，被拖标签跟手、兄弟标签平滑让位；
+ *   拖到标签栏两端自动滚动；松手经 moveTab(id,toIndex) 一次性落位；
+ *   Esc / 窗口失焦取消还原；固定标签只在固定组内排序；
+ *   按下即激活（Tabby 习惯）；点击/中键关闭/双击改名/右键菜单不受影响。
+ *
  * 导出：window.TabBar = { mount(el), render() }
  *   mount(el)  渲染进给定容器（父层把 #tabbar 放在 #titlebar 内）
  *   render()   从 T.term.order / T.term.tabs / T.term.active 全量重绘
@@ -56,9 +62,26 @@
 .ht-x svg { width:9px; height:9px; stroke-width:1.8; }
 .ht-tab:hover .ht-x, .ht-tab.ht-active .ht-x { opacity:.75; }
 .ht-x:hover { background:var(--danger-bg); color:var(--danger); opacity:1; }
-.ht-tab.ht-dragging { opacity:.35; }
-.ht-tab.ht-drop-l { box-shadow:inset 2px 0 0 var(--accent); }
-.ht-tab.ht-drop-r { box-shadow:inset -2px 0 0 var(--accent); }
+/* 浏览器式横向拖拽排序：
+ *  · 兄弟标签平滑让位（transform 过渡）；
+ *  · 被拖标签抬升为 body 上的 position:fixed「悬浮卡片」，彻底脱离标签栏的
+ *    overflow 裁剪，任何方向/越界拖动都完整可见；独立浅色底 + 主题色描边 +
+ *    圆角 + 深投影，与下方让位标签明确分层，内容始终清晰；
+ *  · 原标签留在原位作半透明幽灵槽，标示来源。 */
+.ht-tabs.ht-drag-live .ht-tab:not(.ht-drag-ghost) { transition:transform .18s cubic-bezier(.2,.7,.3,1), background .12s ease, color .12s ease; }
+.ht-tab.ht-drag-float { position:fixed; z-index:9999; pointer-events:none; margin:0; flex:none;
+  border-radius:7px; border-right-color:transparent; background:var(--bg4); color:var(--fg3);
+  box-shadow:0 10px 28px rgba(0,0,0,.6), 0 3px 8px rgba(0,0,0,.5), 0 0 0 1.5px var(--htc, var(--accent));
+  will-change:transform; }
+.ht-tab.ht-drag-float::after { display:none; }
+.ht-tab.ht-drag-float .ht-ico { color:var(--htc, var(--accent)); }
+.ht-tab.ht-drag-float .ht-title { color:var(--fg3); }
+.ht-tab.ht-drag-float .ht-x, .ht-tab.ht-drag-float .ht-dot { opacity:0; }
+#titlebar .ht-tab.ht-drag-ghost { background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); border-right-color:transparent; }
+#titlebar .ht-tab.ht-drag-ghost .ht-ico, #titlebar .ht-tab.ht-drag-ghost .ht-title, #titlebar .ht-tab.ht-drag-ghost .ht-pin,
+#titlebar .ht-tab.ht-drag-ghost .ht-x, #titlebar .ht-tab.ht-drag-ghost .ht-dot { opacity:.22; }
+#titlebar .ht-tab.ht-drag-ghost::after { display:none; }
+html.ht-drag-cursor, html.ht-drag-cursor * { cursor:grabbing !important; }
 .ht-tab input.ht-rename { flex:1 1 auto; min-width:0; background:var(--input-bg); color:var(--fg3);
   border:1px solid var(--accent); border-radius:var(--r-sm); padding:0 4px; height:19px; font:inherit; }
 
@@ -76,7 +99,8 @@
 
   /* ---------- 状态 ---------- */
   let root = null, tabsEl = null;
-  let dragId = null;
+  let drag = null;
+  let renameInput = null;
   let menuEl = null, menuAnchor = null, menuBindTimer = null;
   let resizeObserver = null, resizeListener = null, revealFrame = null, lastActive = null, lastOrder = [];
   const MAX_TAB_WIDTH = 180, MIN_TAB_WIDTH = 110;
@@ -235,9 +259,14 @@
     if (!tab) return;
     const ids = displayOrder();
     const idx = ids.indexOf(id);
+    const group = ids.filter(x2 => !!T.term.tabs[x2]?.pinned === !!tab.pinned);
+    const gpos = group.indexOf(id);
     openMenu(x, y, (m) => {
       mi(m, { label: '重命名', svg: 'output', onClick: () => startInlineRename(id) });
       mi(m, { label: '复制标签', svg: 'copy', onClick: () => call('duplicate', id) });
+      // 键盘可达的排序入口：与拖拽同一 moveTab 契约，固定标签只在固定组内移动
+      mi(m, { label: '左移标签', svg: 'arrowLeft', disabled: gpos <= 0, onClick: () => call('moveTab', id, idx - 1) });
+      mi(m, { label: '右移标签', svg: 'arrowRight', disabled: gpos < 0 || gpos >= group.length - 1, onClick: () => call('moveTab', id, idx + 1) });
       mi(m, { label: '分屏', svg: 'splitH', submenu: [
         { label: '向右分屏', key: 'Ctrl+Shift+E', onClick: () => call('splitActive', 'right') },
         { label: '向左分屏', onClick: () => call('splitActive', 'left') },
@@ -283,9 +312,10 @@
     input.className = 'ht-rename';
     input.value = tab.title || '';
     el.replaceChild(input, title);
+    renameInput = input;
     input.focus(); input.select();
     let done = false;
-    const restore = () => { if (input.parentNode) el.replaceChild(title, input); };
+    const restore = () => { if (renameInput === input) renameInput = null; if (input.parentNode) el.replaceChild(title, input); };
     const commit = () => {
       if (done) return; done = true;
       const v = input.value.trim();
@@ -302,18 +332,165 @@
     input.addEventListener('mousedown', (e) => e.stopPropagation());
   }
 
-  /* ---------- 拖拽排序 ---------- */
-  function clearDropMarks() {
-    if (!tabsEl) return;
-    for (const el of tabsEl.querySelectorAll('.ht-drop-l, .ht-drop-r')) {
-      el.classList.remove('ht-drop-l', 'ht-drop-r');
+  /* ---------- 浏览器式横向拖拽排序 ----------
+   * pending：mousedown 记起点，横向位移 >4px 且大于纵向位移才抓取；
+   * live：被拖标签 translateX 跟手；兄弟按「移除-插入」模型让位——
+   *       指针中心越过某兄弟中点即换位；固定标签只在固定组内取目标；
+   *       指针悬停两端 36px 内自动滚动（rAF），位移计入 scrollLeft 增量；
+   * mouseup 一次性提交 moveTab(id,toIndex)；Esc/失焦/dispose 取消还原；
+   * 拖拽期间 render() 冻结，防止外部重绘（活动点/新标签）使快照失效。 */
+  const DRAG_THRESHOLD = 4, DRAG_EDGE = 36, DRAG_EDGE_SPEED = 14;
+
+  function dragPress(e, id, el) {
+    if (e.button !== 0 || drag || renameInput) return;
+    if (e.target.closest('.ht-x')) return;
+    if (!tabsEl || !T.term || typeof T.term.moveTab !== 'function' || !T.term.tabs[id]) return;
+    // 只存 id：按下即激活会触发重绘，节点引用会失效，抓取时按 id 重新定位
+    drag = { phase: 'pending', id, startX: e.clientX, startY: e.clientY, x: e.clientX, dx: 0, from: -1, target: -1, raf: 0 };
+    window.addEventListener('mousemove', onDragMove, true);
+    window.addEventListener('mouseup', onDragUp, true);
+    window.addEventListener('blur', onDragBlur);
+    window.addEventListener('keydown', onDragKey, true);
+  }
+
+  function onDragMove(e) {
+    if (!drag) return;
+    drag.x = e.clientX;
+    if (drag.phase === 'pending') {
+      const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+      if (Math.abs(dx) <= DRAG_THRESHOLD || Math.abs(dx) <= Math.abs(dy)) return;
+      beginDrag();
+      if (!drag) return; // 快照失效（标签被外部关闭等）：静默放弃
+    }
+    e.preventDefault();
+    updateDrag();
+  }
+
+  function beginDrag() {
+    const d = drag, ids = displayOrder();
+    const from = ids.indexOf(d.id);
+    const el = tabsEl && tabsEl.querySelector('.ht-tab[data-id="' + cssEscape(d.id) + '"]');
+    if (from < 0 || !el || tabsEl.children[from] !== el) { cleanupDrag(); return; }
+    d.el = el;
+    d.ids = ids;
+    const pinned = !!T.term.tabs[d.id].pinned;
+    // 同组（固定/普通）槽位：普通标签不能越过固定组，固定标签不出固定组
+    const group = ids.map((x, i) => ({ id: x, index: i, pinned: !!T.term.tabs[x]?.pinned })).filter(s => s.pinned === pinned);
+    const rest = group.filter(s => s.id !== d.id);
+    const rects = Array.from(tabsEl.children).map(n => { const r = n.getBoundingClientRect(); return { left: r.left, width: r.width }; });
+    d.phase = 'live'; d.from = from; d.group = group;
+    d.rects = rects; d.slots = rest.map(s => rects[s.index]);
+    d.groupStart = group[0].index;
+    d.width = rects[from].width; d.scrollStart = tabsEl.scrollLeft;
+    d.target = from; d.dx = 0;
+    tabsEl.classList.add('ht-drag-live');
+    // 原标签留在原位作半透明幽灵槽，标示「从这里拿起」
+    el.classList.add('ht-drag-ghost');
+    // 悬浮卡片：克隆到 body 上 position:fixed，彻底脱离标签栏 overflow 裁剪，
+    // 任何方向/越界拖动都完整可见；pointer-events:none 不拦截命中测试。
+    const float = el.cloneNode(true);
+    float.classList.remove('ht-drag-ghost', 'ht-active');
+    float.classList.add('ht-drag-float');
+    float.removeAttribute('data-id');
+    float.setAttribute('aria-hidden', 'true');
+    const r0 = rects[from];
+    const top = el.getBoundingClientRect().top;
+    float.style.left = r0.left + 'px';
+    float.style.top = top + 'px';
+    float.style.width = r0.width + 'px';
+    float.style.height = el.getBoundingClientRect().height + 'px';
+    document.body.appendChild(float);
+    d.float = float;
+    document.documentElement.classList.add('ht-drag-cursor');
+    closeMenu();
+    updateDrag();
+    d.raf = requestAnimationFrame(dragTick);
+  }
+
+  function updateDrag() {
+    const d = drag; if (!d || d.phase !== 'live') return;
+    d.dx = d.x - d.startX + (tabsEl.scrollLeft - d.scrollStart);
+    const center = d.rects[d.from].left + d.width / 2 + d.dx;
+    let k = 0;
+    for (const s of d.slots) { if (center > s.left + s.width / 2) k++; else break; }
+    // 组内插入位 k（rest 数组）→ 全列表 moveTab 下标 = 组起点 + k（组在显示序中连续）
+    d.target = d.groupStart + k;
+    if (d.float) d.float.style.transform = 'translateX(' + d.dx + 'px) scale(1.03)';
+    const kids = tabsEl.children;
+    for (let i = 0; i < kids.length; i++) {
+      const n = kids[i];
+      if (n === d.el) continue; // 原位幽灵槽不动
+      const oi = d.ids.indexOf(n.dataset.id);
+      if (oi < 0) continue;
+      let shift = 0;
+      if (d.target < d.from && oi >= d.target && oi < d.from) shift = d.width;       // 左拖：[target,from) 的兄弟右移一格
+      else if (d.target > d.from && oi > d.from && oi <= d.target) shift = -d.width; // 右拖：(from,target] 的兄弟左移一格
+      n.style.transform = shift ? 'translateX(' + shift + 'px)' : '';
     }
   }
-  /* moveTab 契约：先从 order 移除 dragId，再插入到剩余数组的返回下标处 */
-  function dropIndex(dragId, dropId, after) {
-    const base = displayOrder().filter(x => x !== dragId);
-    const i = base.indexOf(dropId);
-    return i < 0 ? base.length : (after ? i + 1 : i);
+
+  function dragTick() {
+    const d = drag; if (!d || d.phase !== 'live') return;
+    const r = tabsEl.getBoundingClientRect();
+    let v = 0;
+    if (d.x < r.left + DRAG_EDGE) v = -Math.ceil((r.left + DRAG_EDGE - d.x) / DRAG_EDGE * DRAG_EDGE_SPEED);
+    else if (d.x > r.right - DRAG_EDGE) v = Math.ceil((d.x - (r.right - DRAG_EDGE)) / DRAG_EDGE * DRAG_EDGE_SPEED);
+    if (v) {
+      const before = tabsEl.scrollLeft;
+      tabsEl.scrollLeft = Math.max(0, Math.min(tabsEl.scrollWidth - tabsEl.clientWidth, before + v));
+      if (tabsEl.scrollLeft !== before) updateDrag();
+    }
+    d.raf = requestAnimationFrame(dragTick);
+  }
+
+  function onDragUp(e) {
+    if (!drag) return;
+    const commit = drag.phase === 'live';
+    if (commit) e.preventDefault();
+    finishDrag(commit);
+  }
+
+  function onDragBlur() { finishDrag(false); }
+
+  function finishDrag(commit) {
+    const d = drag; if (!d) return;
+    const id = d.id, to = d.target, from = d.from;
+    cleanupDrag();
+    if (commit && to !== from && T.term.tabs[id] && typeof T.term.moveTab === 'function') call('moveTab', id, to);
+    else render(); // 取消/原位松手：恢复冻结期间的最新状态
+  }
+
+  function cleanupDrag() {
+    const d = drag; drag = null;
+    if (!d) return;
+    if (d.raf) cancelAnimationFrame(d.raf);
+    if (d.float && d.float.parentNode) d.float.remove();
+    detachDragListeners();
+    document.documentElement.classList.remove('ht-drag-cursor');
+    if (tabsEl) {
+      tabsEl.classList.remove('ht-drag-live');
+      for (const n of tabsEl.children) { n.classList.remove('ht-drag-ghost'); n.style.transform = ''; }
+    }
+  }
+
+  function detachDragListeners() {
+    window.removeEventListener('mousemove', onDragMove, true);
+    window.removeEventListener('mouseup', onDragUp, true);
+    window.removeEventListener('blur', onDragBlur);
+    window.removeEventListener('keydown', onDragKey, true);
+  }
+
+  // Esc 取消：document 捕获层先于菜单/改名/全局快捷键处理，只消费本次按键
+  function onDragKey(e) {
+    if (e.key !== 'Escape' || !drag || drag.phase !== 'live') return;
+    e.preventDefault(); e.stopPropagation();
+    finishDrag(false);
+  }
+
+  // 拖拽中屏蔽会破坏快照/产生误操作的次生交互（点击激活、双击改名、关闭）
+  function dragBlocks(e) {
+    if (drag && drag.phase === 'live') { e.preventDefault(); e.stopPropagation(); return true; }
+    return false;
   }
 
   /* ---------- 标签 DOM ---------- */
@@ -325,7 +502,6 @@
       + (id === activeTabId() ? ' ht-active' : '')
       + (tab.exited ? ' ht-exited' : '');
     el.dataset.id = id;
-    el.draggable = true;
     el.title = tab.title || '';
     el.setAttribute('role', 'tab');
     el.setAttribute('aria-selected', String(id === activeTabId()));
@@ -343,10 +519,10 @@
       pin.innerHTML = svg('pin'); pin.title = '已固定'; el.appendChild(pin);
     }
     const x = document.createElement('span'); x.className = 'ht-x'; x.innerHTML = svg('x'); x.title = '关闭';
-    x.addEventListener('click', (e) => { e.stopPropagation(); callExisting(T.term.closeTab ? 'closeTab' : 'close', id); });
+    x.addEventListener('click', (e) => { e.stopPropagation(); if (dragBlocks(e)) return; callExisting(T.term.closeTab ? 'closeTab' : 'close', id); });
     el.appendChild(x);
 
-    el.addEventListener('click', (e) => { if (e.button === 0) callExisting(T.term.activateTab ? 'activateTab' : 'activate', id); });
+    el.addEventListener('click', (e) => { if (dragBlocks(e)) return; if (e.button === 0) callExisting(T.term.activateTab ? 'activateTab' : 'activate', id); });
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); callExisting(T.term.activateTab ? 'activateTab' : 'activate', id); }
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -360,44 +536,20 @@
         revealActive();
       }
     });
-    el.addEventListener('dblclick', (e) => { e.stopPropagation(); startInlineRename(id); });
+    el.addEventListener('dblclick', (e) => { e.stopPropagation(); if (dragBlocks(e)) return; startInlineRename(id); });
     el.addEventListener('mousedown', (e) => {
       if (e.button === 1) { e.preventDefault(); callExisting(T.term.closeTab ? 'closeTab' : 'close', id); }
       // 阻止标题栏拖拽吞掉标签上的按下事件
       e.stopPropagation();
+      dragPress(e, id, el);
+      // Tabby 习惯：按下即激活，拖拽抓取的始终是当前活动标签
+      if (e.button === 0 && !e.target.closest('.ht-x') && activeTabId() !== id) callExisting(T.term.activateTab ? 'activateTab' : 'activate', id);
     });
     el.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault(); e.stopPropagation();
+      if (drag && drag.phase === 'live') return;
       tabMenu(id, e.clientX, e.clientY);
-    });
-
-    /* HTML5 拖拽 */
-    el.addEventListener('dragstart', (e) => {
-      dragId = id;
-      e.dataTransfer.setData('text/plain', id);
-      e.dataTransfer.effectAllowed = 'move';
-      el.classList.add('ht-dragging');
-    });
-    el.addEventListener('dragend', () => {
-      dragId = null; clearDropMarks(); el.classList.remove('ht-dragging');
-    });
-    el.addEventListener('dragover', (e) => {
-      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
-      if (!dragId || dragId === id) { clearDropMarks(); return; }
-      const r = el.getBoundingClientRect();
-      clearDropMarks();
-      el.classList.add(e.clientX < r.left + r.width / 2 ? 'ht-drop-l' : 'ht-drop-r');
-    });
-    el.addEventListener('dragleave', () => el.classList.remove('ht-drop-l', 'ht-drop-r'));
-    el.addEventListener('drop', (e) => {
-      e.preventDefault(); e.stopPropagation();
-      if (!dragId || dragId === id) { clearDropMarks(); return; }
-      const r = el.getBoundingClientRect();
-      const after = e.clientX >= r.left + r.width / 2;
-      const from = dragId;
-      dragId = null; clearDropMarks();
-      call('moveTab', from, dropIndex(from, id, after));
     });
     return el;
   }
@@ -491,17 +643,21 @@
   }
 
   function dispose() {
+    finishDrag(false);
     closeMenu();
+    detachDragListeners();
     if (resizeObserver) resizeObserver.disconnect();
     if (resizeListener) window.removeEventListener('resize', resizeListener);
     if (revealFrame !== null) cancelAnimationFrame(revealFrame);
     if (root) root.remove();
     root = tabsEl = resizeObserver = resizeListener = null;
-    revealFrame = null; lastActive = null; lastOrder = []; dragId = null;
+    revealFrame = null; lastActive = null; lastOrder = [];
   }
 
   function render() {
     if (!tabsEl) return;
+    // 拖拽进行中冻结重绘（活动提示/新标签等），松手/取消后统一刷新
+    if (drag && drag.phase === 'live') return;
     const activeId = activeTabId();
     const scroll = tabsEl.scrollLeft;
     tabsEl.textContent = '';
@@ -540,15 +696,8 @@
       const multiplier = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? tabsEl.clientWidth : 1;
       tabsEl.scrollLeft = Math.max(0, Math.min(tabsEl.scrollWidth - tabsEl.clientWidth, tabsEl.scrollLeft + delta * multiplier));
     }, { passive: false });
-    tabsEl.addEventListener('dragover', (e) => e.preventDefault());
-    tabsEl.addEventListener('drop', (e) => { /* 落到尾部空白 → 移到末尾 */
-      e.preventDefault();
-      if (!dragId) return;
-      const base = displayOrder().filter(x => x !== dragId);
-      const from = dragId; dragId = null; clearDropMarks();
-      call('moveTab', from, base.length);
-    });
     tabsEl.addEventListener('contextmenu', (e) => { /* 空白区右键：新建入口 */
+      if (drag && drag.phase === 'live') { e.preventDefault(); return; }
       if (e.target.closest('.ht-tab')) return;
       e.preventDefault();
       openMenu(e.clientX, e.clientY, (m) => {
@@ -601,6 +750,7 @@
     closeMenu,
     toggleSplitMenu,
     menuOpen: () => !!menuEl,
+    isDragging: () => !!(drag && drag.phase === 'live'),
     // 对外暴露的浮层菜单：build(m, mi, msep, mhead)，供侧栏/状态栏复用同一套样式与交互
     openMenu: (x, y, build) => openMenu(x, y, (m) => build(m, mi, msep, mhead)),
     renameActive: () => { const id = activeTabId(); if (id) startInlineRename(id); },
