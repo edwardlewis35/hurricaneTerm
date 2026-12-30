@@ -1004,6 +1004,14 @@ fn ui_state_load(app: AppHandle, name: String) -> Option<String> {
 }
 
 #[tauri::command]
+fn fs_drives() -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    { files::drives() }
+    #[cfg(not(windows))]
+    { Ok(Vec::new()) }
+}
+
+#[tauri::command]
 async fn fs_list(path: Option<String>) -> Result<Vec<FsEntry>, String> {
     fs_call(move || files::list(path.as_deref())).await
 }
@@ -1245,6 +1253,7 @@ pub fn run() {
             ui_state_save,
             ui_state_load,
             complete_input,
+            fs_drives,
             fs_list,
             fs_realpath,
             fs_stat,

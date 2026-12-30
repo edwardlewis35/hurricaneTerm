@@ -296,6 +296,71 @@ await scenario('B 导航/书签/会话隔离', async h => {
   check('B12b 切回后显示 cwd 对应文件，只读取远程目录一次', h.P.context.remote.path === '/srv/bob/docs' && !!h.row('remote', 'nested.txt') &&
     h.calls.slice(beforeCwd).filter(([name]) => name.endsWith('_list')).map(([name]) => name).join() === 'sftp_list');
   equal('B13 POSIX 与 Windows 根路径处理', [h.P.parent('/'), h.P.parent('/home/alice'), h.P.parent('C:\\'), h.P.join('C:\\Users', 'a.txt', 'local')], ['/', '/home', 'C:\\', 'C:\\Users\\a.txt']);
+  check('非 Windows 不显示盘符菜单', !h.q('[data-action="drives"]'));
+});
+
+await scenario('Windows 本地切换磁盘', async h => {
+  h.T.isWindows = () => true;
+  const drives = ['C:\\', 'D:\\'], prefix = '\\\\?\\', home = prefix + 'C:\\Users\\alice', root = prefix + drives[1];
+  const folder = { name: '资料', path: root + '资料', is_dir: true };
+  const address = () => h.pane('local').querySelector('.sftp-path').value;
+  async function selectDrive(name, drive) {
+    const menu = h.qa('.test-context-menu button');
+    equal(name, menu.map(b => b.textContent), drives);
+    menu.find(b => b.textContent === drive).click(); await settle();
+  }
+  let ready = true;
+  h.setInterceptor((command, { path }) => {
+    if (command === 'fs_drives') return drives;
+    if (command === 'fs_realpath') {
+      if (path == null) return home;
+      if (drives.includes(path)) return prefix + path;
+      if (path === 'D:/') return root;
+      if ([home, root, folder.path].includes(path)) return path;
+      throw new Error('意外的 Windows 路径 ' + path);
+    }
+    if (command === 'fs_list') {
+      if (path === root && !ready) throw new Error('设备尚未就绪');
+      if (path === root) return [folder];
+      if (path === home || path === prefix + 'C:\\' || path === folder.path) return [];
+      throw new Error('目录不是 canonical 路径 ' + path);
+    }
+  });
+  await h.P.open();
+  check('远程栏不显示本地磁盘', !h.pane('remote').querySelector('[data-action="drives"]'));
+  await h.action('local', 'drives');
+  await selectDrive('可选盘符来自本地系统', 'D:\\');
+  equal('切换到 D 盘，地址栏隐藏扩展前缀，列表保留真实路径',
+    [address(), h.P.context.local.path, h.rows('local')[0]?.dataset.path], ['D:\\', root, folder.path]);
+  await h.action('local', 'up');
+  await selectDrive('根目录上级打开盘符菜单', 'C:\\');
+  equal('可以从 D 盘切回 C 盘根目录', address(), 'C:\\');
+  await h.key('local', 'Backspace');
+  await selectDrive('根目录退格也可选盘', 'D:\\');
+  h.rows('local')[0].dispatchEvent(new h.w.MouseEvent('dblclick', { bubbles: true })); await settle();
+  equal('从盘符根进入子目录', address(), 'D:\\资料');
+  await h.action('local', 'up');
+  equal('子目录返回完整的盘符根路径', [h.P.context.local.path, h.rows('local').length], [root, 1]);
+  await h.action('local', 'home'); ready = false;
+  await h.go('local', 'D:');
+  check('裸盘符请求根目录并显示失败路径和设备错误', h.pane('local').textContent.includes('无法打开 D:\\（设备尚未就绪）'));
+  ready = true; h.pane('local').querySelector('[data-retry]').click(); await settle();
+  equal('重试读取此前失败的 D 盘，远程目录不变', [address(), h.P.context.remote.path], ['D:\\', '/home/alice']);
+  await h.action('local', 'back');
+  equal('切盘后可后退到 C 盘家目录', address(), 'C:\\Users\\alice');
+  await h.go('local', 'D:/');
+  equal('正斜杠盘符路径可回车进入', address(), 'D:\\');
+  await h.menu('remote', 'alpha.txt', '下载到本地'); await until(() => h.transfers.size === 1);
+  const { args } = h.transfers.get(h.P.tasks.at(-1).id);
+  equal('下载保留本地扩展前缀和远程 POSIX 路径', [args.local, args.remote, args.upload],
+    [root + 'alpha.txt', '/home/alice/alpha.txt', false]);
+  await h.finish(args.transferId);
+  h.put('remote', 'ssh-a', '/home/alice/D:', { directory: true });
+  await h.go('remote', 'D:');
+  equal('远程目录名 D: 不按本地盘符改写', h.P.context.remote.path, '/home/alice/D:');
+  for (const share of ['\\\\server\\share', prefix + 'UNC\\server\\share']) {
+    equal('上级止于共享根 ' + share, [share, share + '\\目录'].map(p => h.P.parent(p).replace(/\\$/, '')), [share, share]);
+  }
 });
 
 await scenario('B 同一台机器的标签独立打开文件管理和上传', async h => {

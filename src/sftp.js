@@ -48,12 +48,23 @@
       side === "local" && /^[A-Za-z]:\\|^\\\\/.test(base) ? "\\" : "/";
     return String(base).replace(/[\\/]+$/, "") + sep + name;
   }
+  const windowsLocal = (side) => side === "local" && T.isWindows?.();
+  // Rust returns extended-length paths on Windows. Keep those for file I/O
+  // and history, but show the familiar drive or UNC path in the address bar.
+  const driveRoot = /^(?:\\\\\?\\)?[a-z]:[\\/]?$/i;
+  const shareRoot = /^\\\\(?:\?\\UNC\\)?[^\\]+\\[^\\]+\\?$/i;
+  function address(side, path) {
+    if (!path) return "~";
+    return windowsLocal(side)
+      ? path.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "").replace(/^\\\\\?\\UNC\\/i, "\\\\")
+      : path;
+  }
   function parent(path) {
-    if (/^[A-Za-z]:[\\/]?$/.test(path) || path === "/") return path;
+    if (driveRoot.test(path) || shareRoot.test(path) || path === "/") return path;
     const p = String(path)
       .replace(/[\\/]+$/, "")
       .replace(/[\\/][^\\/]+$/, "");
-    return /^[A-Za-z]:$/.test(p) ? p + "\\" : p || "/";
+    return driveRoot.test(p) ? p + "\\" : p || "/";
   }
   const permissions = (n) =>
     n == null
@@ -190,9 +201,12 @@
   }
   function paneHtml(side) {
     const p = current[side],
-      disconnected = side === "remote" && !connected();
+      disconnected = side === "remote" && !connected(),
+      label = windowsLocal(side)
+        ? `<button type="button" class="sftp-label" data-action="drives" aria-haspopup="menu" title="切换本地磁盘" aria-label="切换本地磁盘">${svg("server")}本地${svg("caret")}</button>`
+        : `<span class="sftp-label">${svg(side === "local" ? "server" : "globe")}${side === "local" ? "本地" : "远程"}</span>`;
     return `<section class="sftp-pane${focused === side ? " focused" : ""}" data-side="${side}">
-      <div class="sftp-nav"><span class="sftp-label">${svg(side === "local" ? "server" : "globe")}${side === "local" ? "本地" : "远程"}</span><input class="sftp-path" aria-label="${side === "local" ? "本地" : "远程"}路径" value="${esc(p.path || "~")}" spellcheck="false"${disconnected ? " disabled" : ""}>
+      <div class="sftp-nav">${label}<input class="sftp-path" aria-label="${side === "local" ? "本地" : "远程"}路径" value="${esc(address(side, p.path))}" spellcheck="false"${disconnected ? " disabled" : ""}>
       ${button("back", "arrowLeft", "后退", disconnected || p.historyIndex <= 0)}${button("forward", "arrowRight", "前进", disconnected || p.historyIndex >= p.history.length - 1)}${button("up", "arrowUp", "上级目录", disconnected)}${button("refresh", "refresh", "刷新 (F5)", disconnected)}${button("home", "home", "主目录", disconnected)}${button("filter", "search", "筛选文件", disconnected)}${button("bookmarks", "star", "书签", disconnected)}</div>
       <div class="sftp-filter"${p.filterVisible ? "" : " hidden"}><input aria-label="${side === "local" ? "本地" : "远程"}文件筛选" placeholder="筛选名称…" value="${esc(p.filter)}"></div>
       <div class="sftp-list" tabindex="0" aria-label="${side === "local" ? "本地" : "远程"}文件列表"></div><footer class="sftp-foot"></footer></section>`;
@@ -261,6 +275,7 @@
       .map((entry) => ({ ...entry, modified: entry.modified ?? entry.mtime ?? 0 }));
   }
   async function load(c, side, path, remember = true) {
+    if (windowsLocal(side) && driveRoot.test(path) && path.endsWith(":")) path += "\\";
     const p = c[side],
       seq = ++p.seq;
     p.loading = true;
@@ -305,6 +320,8 @@
     } catch (e) {
       if (seq === p.seq) {
         p.error = String((e && e.message) || e);
+        if (windowsLocal(side) && path && path !== p.path)
+          p.error = `无法打开 ${address(side, path)}（${p.error}）`;
         p.entries = [];
       }
     } finally {
@@ -313,7 +330,7 @@
         if (current === c && Panel.isOpen()) {
           renderList(side);
           const input = root.querySelector(`[data-side="${side}"] .sftp-path`);
-          input.value = p.path || "~";
+          input.value = address(side, p.path);
           updateNav(side);
         }
       }
@@ -436,7 +453,7 @@
         )}</tr></thead><tbody>${entries.map((e) => `<tr data-path="${esc(e.path)}" class="${p.selected.has(e.path) ? "selected" : ""}" draggable="false" aria-selected="${p.selected.has(e.path)}"><td title="${esc(e.name)}"><div class="sftp-file${e.is_dir ? " directory" : /\.(png|jpe?g|gif|webp|bmp)$/i.test(e.name) ? " image" : ""}">${svg(e.is_dir ? "folder" : "output")}<span>${esc(e.name)}</span>${e.is_link ? '<i class="sftp-link">↗</i>' : ""}</div></td><td>${e.is_dir ? "—" : size(e.size || 0)}</td><td>${date(e.modified)}</td><td class="${side === "remote" ? "sftp-perms" : ""}">${side === "remote" ? permissions(e.permissions) : e.is_dir ? "目录" : esc(e.name.includes(".") ? e.name.split(".").pop().toUpperCase() : "文件")}</td></tr>`).join("")}</tbody></table>${entries.length ? "" : '<div class="sftp-empty">' + (p.filter ? "没有匹配的文件" : "目录为空") + "</div>"}`;
     list
       .querySelector("[data-retry]")
-      ?.addEventListener("click", () => load(c, side, p.path));
+      ?.addEventListener("click", () => load(c, side, windowsLocal(side) ? p.requestedPath : p.path));
     list.querySelectorAll("[data-sort]").forEach((b) => {
       b.onclick = () => {
         if (p.sort === b.dataset.sort) p.asc = !p.asc;
@@ -518,7 +535,8 @@
     pane.querySelector(".sftp-path").onkeydown = (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
-        load(c, side, ev.target.value.trim());
+        const value = ev.target.value.trim();
+        load(c, side, windowsLocal(side) && value === address(side, p.path) ? p.path : value);
       }
     };
     pane.querySelector(".sftp-filter input").oninput = (ev) => {
@@ -554,7 +572,7 @@
         await load(c, side, p.path, false);
       } else if (ev.key === "Backspace") {
         ev.preventDefault();
-        await load(c, side, parent(p.path));
+        await navAction(side, "up");
       } else if (ev.key === "F2") {
         ev.preventDefault();
         await rename(c, side);
@@ -696,10 +714,33 @@
     if (d.active && current === d.context) renderList(d.side);
     if (target) await enqueue(d.context, d.side, d.entries, target.context, target.side, target.path);
   }
+  async function showDrives(c) {
+    const button = root.querySelector('[data-action="drives"]');
+    const drives = await invoke(c, "local", "drives");
+    if (!button?.isConnected || current !== c || !Panel.isOpen() || c.modal) return;
+    const rect = button.getBoundingClientRect();
+    const path = address("local", c.local.path).toUpperCase();
+    window.TabBar.openMenu(rect.left, rect.bottom + 2, (menu, mi) => {
+      menu.classList.add("sftp-drives");
+      for (const drive of drives) {
+        mi(menu, {
+          label: drive,
+          svg: "server",
+          checked: path.startsWith(drive),
+          onClick: guard(() => {
+            if (button.isConnected && current === c && Panel.isOpen() && !c.modal)
+              return load(c, "local", drive);
+          }),
+        });
+      }
+    });
+  }
   async function navAction(side, action) {
     const c = current,
       p = c[side];
     if (action === "refresh") return load(c, side, p.path, false);
+    if (windowsLocal(side) && (action === "drives" || (action === "up" && driveRoot.test(p.path))))
+      return showDrives(c);
     if (action === "up") return load(c, side, parent(p.path));
     if (action === "home")
       return load(c, side, p.home || (side === "local" ? null : "."));

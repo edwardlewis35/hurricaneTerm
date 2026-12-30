@@ -136,6 +136,7 @@ jobs:
         run: |
           npm run prepare-dist
           cargo test --locked --manifest-path src-tauri/Cargo.toml gist_sync::tests
+          cargo test --locked --manifest-path src-tauri/Cargo.toml files::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml default_shell_tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml mac_text_input::tests
           cargo test --locked --manifest-path src-tauri/Cargo.toml connection_error::tests
@@ -174,13 +175,13 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本新增浏览器式连接标签拖拽排序：
-            - 按住标签横向拖动即可重新排列，与浏览器标签页操作一致
-            - 被拖标签抬升为悬浮卡片（主题色描边 + 圆角 + 投影），兄弟标签平滑让位
-            - 拖到标签栏两端自动滚动，支持跨屏排序；Esc 或窗口失焦取消还原
-            - 固定标签只在固定组内排序；右键菜单新增「左移 / 右移标签」键盘可达入口
-            - 点击激活、中键关闭、双击改名、右键菜单等原有交互不受影响
-            - 新增 33 项拖拽回归测试（npm run test:tab-drag）并纳入 CI 门禁
+            Windows 本地磁盘切换与 SFTP 路径修复
+
+            - 点击 SFTP 左栏的「本地 ▾」即可选择 C 盘、D 盘或其他已分配盘符的磁盘。
+            - 在本地路径框输入 `D:`、`D:\` 或 `D:/` 后按回车，即可打开 D 盘根目录。
+            - 修复从子目录返回盘符根目录时路径被截断的问题。在根目录点击「上级目录」或在文件列表按退格键可重新选盘。
+            - 盘符暂时不可用时，错误信息会显示目标路径。「重新读取」会重试该路径。
+            - 本地路径栏使用常规 Windows 路径，传输保留系统完整路径。远程 SFTP 路径规则保持不变。
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`
@@ -209,13 +210,13 @@ jobs:
           releaseBody: |
             hurricaneTerm ${{ github.ref_name }} — 跨平台终端（SSH / Telnet / 串口 / TCP + SFTP）
 
-            本版本新增浏览器式连接标签拖拽排序：
-            - 按住标签横向拖动即可重新排列，与浏览器标签页操作一致
-            - 被拖标签抬升为悬浮卡片（主题色描边 + 圆角 + 投影），兄弟标签平滑让位
-            - 拖到标签栏两端自动滚动，支持跨屏排序；Esc 或窗口失焦取消还原
-            - 固定标签只在固定组内排序；右键菜单新增「左移 / 右移标签」键盘可达入口
-            - 点击激活、中键关闭、双击改名、右键菜单等原有交互不受影响
-            - 新增 33 项拖拽回归测试（npm run test:tab-drag）并纳入 CI 门禁
+            Windows 本地磁盘切换与 SFTP 路径修复
+
+            - 点击 SFTP 左栏的「本地 ▾」即可选择 C 盘、D 盘或其他已分配盘符的磁盘。
+            - 在本地路径框输入 `D:`、`D:\` 或 `D:/` 后按回车，即可打开 D 盘根目录。
+            - 修复从子目录返回盘符根目录时路径被截断的问题。在根目录点击「上级目录」或在文件列表按退格键可重新选盘。
+            - 盘符暂时不可用时，错误信息会显示目标路径。「重新读取」会重试该路径。
+            - 本地路径栏使用常规 Windows 路径，传输保留系统完整路径。远程 SFTP 路径规则保持不变。
 
             附件为各平台安装包：
             - Linux：`.deb`（Debian/Ubuntu/Kali）、`.rpm`、`.AppImage`

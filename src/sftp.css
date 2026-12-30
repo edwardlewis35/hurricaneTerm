@@ -155,6 +155,17 @@
   height: 14px;
   color: var(--accent);
 }
+button.sftp-label {
+  height: 28px;
+  padding: 0 5px;
+  gap: 3px;
+  border-radius: var(--r-sm);
+}
+.ht-menu.sftp-drives {
+  min-width: 128px;
+  max-height: min(70vh, 360px);
+  overflow-y: auto;
+}
 .sftp-path {
   flex: 1;
   min-width: 45px;

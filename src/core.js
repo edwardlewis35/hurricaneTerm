@@ -4,7 +4,7 @@ window.WT = (function () {
   const ev = window.__TAURI__.event;
 
   // 与 package.json / tauri.conf.json / Cargo.toml 同步 bump
-  const VERSION = '1.1.3';
+  const VERSION = '1.1.4';
   const isWindows = () => /Windows/i.test(navigator.userAgent || '');
 
   function cmpVer(a, b) {

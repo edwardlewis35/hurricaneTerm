@@ -25,6 +25,22 @@ pub fn home() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "无法确定本地家目录".into())
 }
 
+#[cfg(windows)]
+pub fn drives() -> Result<Vec<String>, String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    // SAFETY: no arguments or pointers. Query assigned letters without opening
+    // removable media or waiting for network shares to respond.
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    Ok(('A'..='Z').enumerate()
+        .filter(|(i, _)| mask & (1 << i) != 0)
+        .map(|(_, letter)| format!("{letter}:\\"))
+        .collect())
+}
+
 pub fn absolute(path: &str) -> Result<PathBuf, String> {
     if path.trim().is_empty() { return Err("路径不能为空".into()); }
     let input = if path == "~" {
@@ -112,8 +128,7 @@ pub fn revision(bytes: &[u8]) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn entry(path: PathBuf) -> Result<FsEntry, String> {
-    let link_md = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+fn entry(path: PathBuf, link_md: Metadata) -> FsEntry {
     let md = if link_md.is_symlink() { fs::metadata(&path).unwrap_or_else(|_| link_md.clone()) } else { link_md.clone() };
     #[cfg(unix)]
     let permissions = {
@@ -122,7 +137,7 @@ fn entry(path: PathBuf) -> Result<FsEntry, String> {
     };
     #[cfg(not(unix))]
     let permissions = None;
-    Ok(FsEntry {
+    FsEntry {
         name: path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
         path: path.to_string_lossy().into_owned(),
         is_dir: md.is_dir(),
@@ -130,7 +145,7 @@ fn entry(path: PathBuf) -> Result<FsEntry, String> {
         modified: modified_ms(&md) / 1000,
         is_link: link_md.is_symlink(),
         permissions,
-    })
+    }
 }
 
 pub fn realpath(path: Option<&str>) -> Result<String, String> {
@@ -143,7 +158,10 @@ pub fn list(path: Option<&str>) -> Result<Vec<FsEntry>, String> {
     let mut out = Vec::new();
     for child in fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let child = child.map_err(|e| e.to_string())?;
-        out.push(entry(child.path())?);
+        // Windows already supplied this metadata during enumeration. Avoid
+        // reopening protected system folders just to list the drive root.
+        let md = child.metadata().map_err(|e| e.to_string())?;
+        out.push(entry(child.path(), md));
     }
     out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(out)
@@ -153,7 +171,7 @@ pub fn stat(path: &str) -> Result<Option<FsEntry>, String> {
     let path = absolute(path)?;
     // Keep final symlinks (including broken links) inspectable in the manager.
     match fs::symlink_metadata(&path) {
-        Ok(_) => entry(path).map(Some),
+        Ok(md) => Ok(Some(entry(path, md))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -364,6 +382,19 @@ mod tests {
         fn path(&self, name: &str) -> String { self.0.join(name).to_string_lossy().into_owned() }
     }
     impl Drop for Scratch { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    #[cfg(windows)]
+    #[test]
+    fn logical_drives_are_absolute_roots() {
+        let roots = drives().unwrap();
+        assert!(!roots.is_empty());
+        for root in roots {
+            let path = Path::new(&root);
+            assert!(path.is_absolute() && path.parent().is_none());
+            assert!(root.ends_with(":\\"));
+            assert!(target(&root).is_err());
+        }
+    }
 
     #[test]
     fn exclusive_mutations_preserve_existing_content() {
