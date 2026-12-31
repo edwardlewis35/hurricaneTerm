@@ -4,15 +4,8 @@ window.WT = (function () {
   const ev = window.__TAURI__.event;
 
   // 与 package.json / tauri.conf.json / Cargo.toml 同步 bump
-  const VERSION = '1.1.4';
+  const VERSION = '1.2.0';
   const isWindows = () => /Windows/i.test(navigator.userAgent || '');
-
-  function cmpVer(a, b) {
-    const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0);
-    const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0);
-    for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1; }
-    return 0;
-  }
 
   const WT = {
     VERSION,
@@ -74,7 +67,8 @@ window.WT = (function () {
       rightClickPaste: true,       // PuTTY 习惯：右键粘贴
       sessionLog: false,           // PuTTY 习惯：会话输出落盘
       lastUpdateCheck: 0,
-      updateInfo: null,
+      autoCheckUpdates: true,
+      autoDownloadUpdates: false,
     },
 
     async init() {
@@ -83,6 +77,11 @@ window.WT = (function () {
         if (raw) {
           const saved = JSON.parse(raw);
           const legacyAiSettings = Object.prototype.hasOwnProperty.call(saved, 'ai') || Object.prototype.hasOwnProperty.call(saved, 'aiMemory');
+          // v1.1.x cached public tags, which may never have shipped installers.
+          if (Object.hasOwn(saved, 'updateInfo')) {
+            delete saved.updateInfo;
+            saved.lastUpdateCheck = 0;
+          }
           Object.assign(WT.s, saved);
           delete WT.s.ai; delete WT.s.aiMemory;
           if (legacyAiSettings) this.persistSettings();
@@ -100,7 +99,7 @@ window.WT = (function () {
     persistSettings() {
       const keys = ['theme', 'fontSize', 'fontFamily', 'backgroundOpacity', 'terminalOpacity', 'triggers', 'sync', 'mode', 'dockPane', 'dockVisible',
         'statusBar', 'tooltips', 'homeOnStart', 'activityDot', 'builtinHighlight',
-        'copyOnSelect', 'rightClickPaste', 'sessionLog', 'lastUpdateCheck', 'updateInfo', 'sftp'];
+        'copyOnSelect', 'rightClickPaste', 'sessionLog', 'lastUpdateCheck', 'autoCheckUpdates', 'autoDownloadUpdates', 'sftp'];
       const o = {};
       for (const k of keys) o[k] = WT.s[k];
       // Explicit allowlist: only terminal preferences are serialized.
@@ -116,37 +115,14 @@ window.WT = (function () {
     // 把指定标签（或全部）的日志缓冲刷到磁盘
     flushLogs(only) {
       const tabs = only ? [only] : Object.values(WT.term.tabs);
+      const writes = [];
       for (const t of tabs) {
         if (!t.logging || !t.logBuf) continue;
         const buf = t.logBuf;
         t.logBuf = '';
-        WT.invoke('session_log_append', { id: t.id, data: buf }).catch(() => {});
+        writes.push(WT.invoke('session_log_append', { id: t.id, data: buf }));
       }
-    },
-
-    /* 内部更新检查：release 为草稿时公开 API 看不到附件，但 tags 是公开的，
-     * 用最新 tag 与内置 VERSION 比较；发现新版本仅提示 + 在设置页给出 tag 地址。 */
-    async checkUpdate(manual) {
-      try {
-        const r = await fetch('https://api.github.com/repos/edwardlewis35/hurricaneTerm/tags?per_page=1',
-          { headers: { Accept: 'application/vnd.github+json' } });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const list = await r.json();
-        const latest = String((list[0] && list[0].name) || '').replace(/^v/, '');
-        WT.s.updateInfo = { latest, current: WT.VERSION, checkedAt: Date.now() };
-        WT.s.lastUpdateCheck = Date.now();
-        WT.persistSettings();
-        if (latest && cmpVer(latest, WT.VERSION) > 0) {
-          WT.ui.toast('发现新版本 v' + latest + '（当前 v' + WT.VERSION + '），设置→关于可查看详情', 6000, 'ok');
-          if (window.Settings && Settings.isOpen()) Settings.render();
-          return latest;
-        }
-        if (manual) WT.ui.toast('已是最新（v' + WT.VERSION + '）', 2400, 'ok');
-        return null;
-      } catch (e) {
-        if (manual) WT.ui.toast('检查更新失败：' + (e && e.message ? e.message : e), 3200, 'err');
-        return null;
-      }
+      return Promise.allSettled(writes);
     },
   };
 
@@ -300,8 +276,7 @@ window.WT = (function () {
     // 会话日志按秒刷盘（前端缓冲 → session_log_append）
     setInterval(() => WT.flushLogs(), 1000);
 
-    // 每天至多一次的非阻塞更新检查
-    if (Date.now() - (WT.s.lastUpdateCheck || 0) > 86400000) WT.checkUpdate(false);
+    window.AppUpdater?.start();
 
     WT.ui.log('hurricaneTerm 启动完成 · 模式 ' + WT.s.mode + ' · 主题 ' + WT.s.theme);
     // Tabby 语义：启动不自动开终端，无标签时展示主页

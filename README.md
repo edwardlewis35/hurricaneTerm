@@ -13,6 +13,7 @@
 
 标签末尾的 `+` 新建本地终端，旁边的连接菜单按最近使用和其他已保存机器分组，未使用过的保存连接也可直接打开；分屏入口位于标签下方第二行功能栏，设置入口位于右上角。
 标签统一最大 180 px，数量增加时等宽压缩到 110 px，再沿单行滚动；滚轮、触控板和键盘可选择标签，新建按钮始终可见。工具浮窗支持 Esc、外点和关闭按钮；新建或切换会话会收起浮窗。
+拖动标签排序时，原位置和让出的空位沿用当前标题栏的底色与透明度。悬浮标签使用实色背景，在标签栏边缘自动滚动时仍跟随指针。
 
 应用图标为原创晚霞红 Huricano 拟人云朵飓风，macOS 图标主体宽度约占画布 84%；高分辨率 ICNS、Windows ICO、主页与 favicon 使用同一素材。生成提示与源图在 `assets/`。
 新建连接页提供 SSH / Telnet / 串口 / TCP / 本地五种协议卡片、地址与可选用户名/端口字段，以及可搜索的已保存/最近连接列表。支持 IPv6、协议草稿保留和键盘选择；TCP 必须提供端口，连接期间阻止重复提交。窄窗口纵向排列并在页面内滚动。
@@ -50,6 +51,15 @@ SSH / Telnet / TCP / 串口退出或断开后，原窗格提示“按任意键�
 | 本地会话落盘日志、选中自动复制 + 右键/中键粘贴、输出内置高亮 | ✅ |
 | X/Y/Zmodem、端口转发隧道、传输队列（引擎已完成，待接线到命令层） | ⏳ |
 | 语法高亮方案、命令库补全、vim 键位层、i18n | ⏳ |
+
+## 应用内更新
+
+从 v1.2.0 起，可在 **设置 → 关于 → 软件更新** 中检查、下载和安装正式版。旧版本用户请先从 [GitHub Releases](https://github.com/edwardlewis35/hurricaneTerm/releases/latest) 手动安装一次。
+
+- 默认每天自动检查一次。可以关闭自动检查，也可以开启后台自动下载。手动检查不受时间间隔限制。
+- 检查仅使用已发布正式版的 `latest.json`。下载后由 Tauri 核对包签名和签名中的版本号，拒绝被修改的安装包和降级。
+- 验证通过后，点击「安装更新」并确认才会重启。重启会断开终端会话，请先保存工作。仍有文件传输时请等待完成或取消。选择「稍后」会在本次运行中保留已验证的更新包，退出应用后需要重新下载。
+- Windows 按 NSIS / MSI、Linux 按 AppImage / DEB / RPM 匹配安装包，macOS 支持 Apple Silicon。Linux 安装系统包可能要求管理员授权。
 
 ## SFTP 文件管理
 
@@ -115,7 +125,11 @@ npm run test:ui
 
 ## 发布（GitHub Actions 自动构建）
 
-仓库自带 `.github/workflows/release.yml`：**推送 `v*` 标签即自动构建三平台安装包并创建 Release（草稿）**。
+仓库自带 `.github/workflows/release.yml`。**推送与应用版本一致的 `v*` 标签会自动构建三平台安装包并创建 Release 草稿。**
+
+发布构建通过 `src-tauri/updater.release.json` 启用签名。仓库 Actions Secret `TAURI_SIGNING_PRIVATE_KEY` 必须与 `src-tauri/tauri.conf.json` 中的公钥匹配。使用带密码的私钥时另配 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。请在仓库外安全备份私钥，已安装的客户端只信任内置公钥。独立分发的 fork 需要配置自己的密钥对，并同步修改更新源和 Rust 中的下载地址限制。日常开发和本地打包无需私钥。
+
+各平台先上传安装包和签名，再由 `verify-updater` 统一验签、检查签名版本，生成并上传 `latest.json`。**确认此任务成功后再发布草稿**。自测可运行 `npm run test:updater` 和 `cargo test --locked --manifest-path src-tauri/Cargo.toml updater::tests`。
 
 ```bash
 git tag vX.Y.Z

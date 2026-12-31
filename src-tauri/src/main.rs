@@ -18,6 +18,7 @@ mod ssh_relay;
 mod serial_live;
 mod tcp_live;
 mod gist_sync;
+mod updater;
 mod connection_error;
 mod mac_text_input;
 
@@ -1214,6 +1215,8 @@ pub fn run() {
     let builder = builder.plugin(mac_text_input::init());
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::UpdateState::default())
         .manage(PtyState::default())
         .manage(TransferState::default())
         .manage(ModemPending::default())
@@ -1250,6 +1253,9 @@ pub fn run() {
             sessions_load,
             sessions_save,
             gist_request,
+            updater::app_update_check,
+            updater::app_update_download,
+            updater::app_update_install,
             ui_state_save,
             ui_state_load,
             complete_input,

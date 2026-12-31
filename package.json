@@ -1,7 +1,7 @@
 {
   "name": "hurricane-term",
   "private": true,
-  "version": "1.1.4",
+  "version": "1.2.0",
   "scripts": {
     "prepare-dist": "node scripts/prepare-dist.mjs",
     "tauri": "tauri",
@@ -21,6 +21,7 @@
     "test:reconnect": "node scripts/reconnect-regression-test.mjs",
     "test:connections": "node scripts/connection-menu-test.mjs",
     "test:tab-drag": "node scripts/tab-drag-test.mjs",
+    "test:updater": "node scripts/updater-test.mjs",
     "test:connection-feedback": "node scripts/connection-feedback-test.mjs",
     "test:text-input": "node scripts/native-text-input-test.mjs",
     "test:modem": "node scripts/modem-ui-test.mjs",

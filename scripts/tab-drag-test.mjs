@@ -54,7 +54,7 @@ const q = selector => d.querySelector(selector);
 const strip = () => q('.ht-tabs');
 const tabNode = id => q('.ht-tab[data-id="' + id + '"]');
 const floatNode = () => q('body > .ht-drag-float');
-// The original tab stays in the strip as a dimmed ghost (keeps data-id); only the
+// The original tab stays in the strip as a hidden slot (keeps data-id); only the
 // body-level float clone is excluded. So DOM order = all in-strip .ht-tab nodes.
 const domOrder = () => [...strip().querySelectorAll('.ht-tab')].map(el => el.dataset.id);
 const check = (name, value) => { assert.ok(value, name); checks.push(name); console.log('PASS ' + name); };
@@ -115,12 +115,25 @@ function release(x) { return mouse(w, 'mouseup', x); }
   moveTo(430); // dx=-20 → center 430; still right of t1 center 270 → no swap yet
   check('D07 Drag engages past threshold with live classes', w.TabBar.isDragging() && strip().classList.contains('ht-drag-live') && tabNode('t2').classList.contains('ht-drag-ghost') && !!floatNode() && d.documentElement.classList.contains('ht-drag-cursor'));
   check('D08 Floating card follows the pointer via transform (fixed layer, never clipped)', floatNode().style.transform.includes('translateX(-20px)') && w.getComputedStyle(floatNode()).position === 'fixed');
+  // jsdom preserves var() in the background shorthand. The strip alone must
+  // paint the translucent title color, even when siblings expose a new gap.
+  check('D08a Drag strip fills the vacated slot with the window title background',
+    w.getComputedStyle(strip()).background === 'var(--window-title-bg)' && w.getComputedStyle(tabNode('t2')).opacity === '0');
+  check('D08b Floating tab uses the opaque title color above other labels',
+    w.getComputedStyle(floatNode()).background === 'var(--bg3)');
   moveTo(260); // center 260 < t1 center 270 → t1 yields right by one tab width
   check('D09 Sibling yields with a full-width translate while floating card tracks pointer', tabNode('t1').style.transform === 'translateX(180px)' && floatNode().style.transform.includes('translateX(-190px)'));
+  // Check the actual override because jsdom cannot resolve the individual
+  // background variables of the inactive tabs against the title bar rule.
+  const dragRule = [...q('#ht-tabbar-style').sheet.cssRules].find(rule => rule.selectorText === '#titlebar .ht-tabs.ht-drag-live .ht-tab');
+  check('D09a Shifted tabs do not double-paint the translucent title background',
+    dragRule?.style.background === 'transparent' && tabNode('t1').matches(dragRule.selectorText));
   check('D10 Render is frozen during drag (external activity cannot invalidate snapshot)', (w.TabBar.render(), domOrder().join(',') === 't0,t1,t2,t3,t4'));
   release(260);
   check('D11 Drop commits exactly one moveTab with remove-then-insert index', state.moves.length === 1 && state.moves[0][0] === 't2' && state.moves[0][1] === 1);
   check('D12 New order is t0,t2,t1,t3,t4 and drag state is fully cleaned', domOrder().join(',') === 't0,t2,t1,t3,t4' && !w.TabBar.isDragging() && !strip().classList.contains('ht-drag-live') && !d.documentElement.classList.contains('ht-drag-cursor') && !floatNode() && [...strip().querySelectorAll('.ht-tab')].every(el => !el.style.transform && !el.classList.contains('ht-drag-ghost')));
+  check('D12a Drop restores the active tab and removes the strip background',
+    w.getComputedStyle(tabNode('t2')).opacity === '1' && !tabNode('t1').matches(dragRule.selectorText) && w.getComputedStyle(strip()).background !== 'var(--window-title-bg)');
 
   // --- Drag to far right end (t2 → tail) ---
   restub();
@@ -176,6 +189,7 @@ function release(x) { return mouse(w, 'mouseup', x); }
   press(edgeTarget, 600); moveTo(490); // hover right edge zone (500-36)
   await frame(); await frame();
   check('D20 Hovering the right edge auto-scrolls the strip during drag', s.scrollLeft > 0 && w.TabBar.isDragging());
+  check('D20a Edge scrolling keeps the fixed floating tab under the pointer', floatNode().style.transform === 'translateX(-110px)');
   release(490);
   const edgeCommitted = state.moves.length === movesBeforeEdge + 1;
   check('D21 Drop after autoscroll commits at most one valid move',

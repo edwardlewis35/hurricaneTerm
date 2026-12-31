@@ -208,15 +208,19 @@
   }
 
   function renderAbout() {
-    const ui = T.s.updateInfo;
-    const newer = ui && ui.latest && window.WT && WT.VERSION && cmp(ui.latest, WT.VERSION) > 0;
-    let h = `<h2 class="st-h">关于</h2><p class="st-sub">hurricaneTerm ${esc(window.WT && WT.VERSION || '')}</p>`;
-    h += card('更新', `
-      <div class="st-row"><div class="st-l"><b>当前版本</b><i>v${esc(window.WT && WT.VERSION || '')}</i></div>
-        <div class="st-c"><button data-check-update>检查更新</button></div></div>
-      <div class="st-row"><div class="st-l"><b>最新_release tag</b>
-        <i>${ui && ui.latest ? 'v' + esc(ui.latest) + (newer ? ' · 有新版本' : ' · 已是最新') : '尚未检查'}</i></div>
-        <div class="st-c">${newer ? `<button class="primary" data-open-tag>打开 v${esc(ui.latest)} 标签页</button>` : ''}</div></div>`);
+    let h = `<h2 class="st-h">关于</h2><p class="st-sub">hurricaneTerm v${esc(T.VERSION)}</p>`;
+    h += card('软件更新',
+      row('自动检查更新', '每天检查一次 GitHub 上的正式版。', toggle('autoCheckUpdates', T.s.autoCheckUpdates))
+      + row('自动下载更新', '自动检查发现新版时在后台下载。安装前会请你确认。', toggle('autoDownloadUpdates', T.s.autoDownloadUpdates))
+      + `<div id="app-update" class="st-row">
+          <div class="st-l" role="status"><b data-update-title>尚未检查</b><i data-update-hint></i>
+            <progress hidden aria-label="下载进度"></progress></div>
+          <div class="st-c">
+            <button data-check-update>检查更新</button>
+            <button data-update-action class="primary" hidden></button>
+          </div>
+        </div>
+        <details class="update-notes" hidden><summary>更新说明</summary><div></div></details>`);
     h += card('', `
       <div class="st-row"><div class="st-l"><b>来历</b><i>独立项目 · Tauri 2 + Rust + xterm.js</i></div></div>
       <div class="st-row"><div class="st-l"><b>架构</b><i>Tauri 2 + Rust（russh / portable-pty / russh-sftp）后端 + xterm.js 前端</i></div></div>
@@ -224,13 +228,6 @@
       <div class="st-row"><div class="st-l"><b>许可</b><i>Apache-2.0，代码全部原创</i></div></div>
       <div class="st-row"><div class="st-l"><b>仓库</b><i>github.com/edwardlewis35/hurricaneTerm</i></div></div>`);
     return h;
-  }
-
-  function cmp(a, b) {
-    const pa = String(a).split('.').map((x) => parseInt(x, 10) || 0);
-    const pb = String(b).split('.').map((x) => parseInt(x, 10) || 0);
-    for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1; }
-    return 0;
   }
 
   const RENDERERS = {
@@ -326,15 +323,7 @@
         toast('已删除触发器');
       };
     });
-    const cu = bodyEl.querySelector('[data-check-update]');
-    if (cu) cu.onclick = () => T.checkUpdate(true);
-    const ot = bodyEl.querySelector('[data-open-tag]');
-    if (ot) ot.onclick = () => {
-      const v = T.s.updateInfo && T.s.updateInfo.latest;
-      const url = 'https://github.com/edwardlewis35/hurricaneTerm/releases/tag/v' + v;
-      try { window.open ? window.open(url, '_blank') : null; } catch (e) {}
-      toast('已打开 ' + url);
-    };
+    if (section === 'about') window.AppUpdater?.bind(bodyEl);
     const addBtn = bodyEl.querySelector('[data-tradd]');
     if (addBtn) addBtn.onclick = addTrigger;
     const patIn = bodyEl.querySelector('[data-tr="pattern"]');
@@ -343,6 +332,7 @@
 
   function applyPref(k) {
     T.persistSettings();
+    if (k === 'autoCheckUpdates') window.AppUpdater?.schedule();
     if (k === 'statusBar') document.body.classList.toggle('no-status', T.s.statusBar === false);
     if (k === 'sync' && window.UI) UI.status();
     if (window.UI && UI.renderDock) UI.renderDock();

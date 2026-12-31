@@ -60,7 +60,7 @@ Object.defineProperty(document, 'readyState', { value: 'loading', configurable: 
 window.addEventListener('error', (e) => errors.push('window: ' + e.message));
 
 // ---- 按 index.html 顺序加载真实脚本 ----
-for (const f of ['core.js', 'icons.js', 'appearance.js', 'common-controls.js', 'titlebar.js', 'tabbar.js', 'actbar.js', 'profiles.js', 'home.js', 'settings.js', 'term.js', 'sftp.js', 'ui.js']) {
+for (const f of ['core.js', 'updater.js', 'icons.js', 'appearance.js', 'common-controls.js', 'titlebar.js', 'tabbar.js', 'actbar.js', 'profiles.js', 'home.js', 'settings.js', 'term.js', 'sftp.js', 'ui.js']) {
   try { window.eval(readFileSync(SRC + '/' + f, 'utf8')); }
   catch (e) { errors.push(`load ${f}: ${e.message}`); }
 }
@@ -375,8 +375,15 @@ if (ckeh && ckeh({ type: 'keydown', key: 'Tab', shiftKey: false, ctrlKey: false,
 await flush();
 ok('M8 Tab 原样交给 shell 且不调用客户端补全', window.__invokes.some(([c, a]) => c === 'write' && a && a.data === '\t') && !window.__invokes.some(([c]) => c === 'complete_input'));
 // 更新检查：无网络环境应静默失败不抛错
-const up = await T.checkUpdate(false);
-ok('M9 更新检查离线静默失败', up === null && !!T.s.updateInfo === false || up === null);
+const originalInvoke = T.invoke;
+T.invoke = async (command, args) => {
+  if (command === 'app_update_check') throw new Error('offline');
+  return originalInvoke(command, args);
+};
+const previousToasts = $$('#toasts .toast').length;
+await window.AppUpdater.check(false);
+ok('M9 更新检查离线静默失败', $$('#toasts .toast').length === previousToasts);
+T.invoke = originalInvoke;
 await TM.close(tabM.id);
 await flush();
 

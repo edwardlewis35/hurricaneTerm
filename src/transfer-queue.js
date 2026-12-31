@@ -221,6 +221,7 @@
     },
     notify: changed,
     perform,
+    get hasActive() { return [...records.values()].some(record => active.has(record.task.status)); },
     get tasks() { return Object.freeze([...records.values()].map(snapshot)); },
   };
   window.TransferQueue = Queue;

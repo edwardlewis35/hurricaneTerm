@@ -351,6 +351,14 @@ html[data-background-opacity] #sftp-panel .sftp-pane, html[data-background-opaci
 .st-row .st-l b { display: block; font-weight: 500; font-size: 13px; }
 .st-row .st-l i { font-style: normal; display: block; font-size: 12px; color: var(--fg2); line-height: 1.6; margin-top: 3px; }
 .st-row .st-c { flex: none; display: flex; align-items: center; gap: 8px; }
+#app-update { flex-wrap: wrap; }
+#app-update .st-l { min-width: min(210px, 100%); overflow-wrap: anywhere; }
+#app-update.update-error i { color: var(--danger); }
+#app-update progress { width: 100%; height: 6px; accent-color: var(--accent); }
+#app-update button:disabled, [data-toggle="autoDownloadUpdates"]:disabled { opacity: .55; cursor: default; }
+.update-notes { font-size: 12px; line-height: 1.65; }
+.update-notes summary { color: var(--fg3); cursor: pointer; }
+.update-notes div { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; padding: 10px 0; }
 .st-row .st-c input[type="text"], .st-row .st-c input[type="number"], .st-row .st-c select { min-width: 168px; }
 .st-opacity-control { display: flex; align-items: center; gap: 14px; }
 .st-opacity-control input { width: 180px; max-width: 26vw; padding: 0; }

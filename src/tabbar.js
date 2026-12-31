@@ -62,25 +62,20 @@
 .ht-x svg { width:9px; height:9px; stroke-width:1.8; }
 .ht-tab:hover .ht-x, .ht-tab.ht-active .ht-x { opacity:.75; }
 .ht-x:hover { background:var(--danger-bg); color:var(--danger); opacity:1; }
-/* 浏览器式横向拖拽排序：
- *  · 兄弟标签平滑让位（transform 过渡）；
- *  · 被拖标签抬升为 body 上的 position:fixed「悬浮卡片」，彻底脱离标签栏的
- *    overflow 裁剪，任何方向/越界拖动都完整可见；独立浅色底 + 主题色描边 +
- *    圆角 + 深投影，与下方让位标签明确分层，内容始终清晰；
- *  · 原标签留在原位作半透明幽灵槽，标示来源。 */
-.ht-tabs.ht-drag-live .ht-tab:not(.ht-drag-ghost) { transition:transform .18s cubic-bezier(.2,.7,.3,1), background .12s ease, color .12s ease; }
+/* 拖动时由整条标签栏绘制一次标题栏底色。让位时不会露出桌面，
+ * 半透明窗口也不会因逐个标签重复叠色而出现深浅不一的色块。 */
+.ht-tabs.ht-drag-live { background:var(--window-title-bg); }
+#titlebar .ht-tabs.ht-drag-live .ht-tab { background:transparent; transition:transform .18s cubic-bezier(.2,.7,.3,1), color .12s ease; }
+.ht-tab.ht-drag-ghost { opacity:0; pointer-events:none; }
+/* 悬浮标签使用同一主题的不透明标题栏底色，遮住下方经过的文字。 */
 .ht-tab.ht-drag-float { position:fixed; z-index:9999; pointer-events:none; margin:0; flex:none;
-  border-radius:7px; border-right-color:transparent; background:var(--bg4); color:var(--fg3);
-  box-shadow:0 10px 28px rgba(0,0,0,.6), 0 3px 8px rgba(0,0,0,.5), 0 0 0 1.5px var(--htc, var(--accent));
+  border-radius:var(--r); border-right-color:transparent; background:var(--bg3); color:var(--fg3);
+  box-shadow:inset 0 0 0 1px var(--htc, var(--accent)), var(--shadow);
   will-change:transform; }
 .ht-tab.ht-drag-float::after { display:none; }
 .ht-tab.ht-drag-float .ht-ico { color:var(--htc, var(--accent)); }
 .ht-tab.ht-drag-float .ht-title { color:var(--fg3); }
 .ht-tab.ht-drag-float .ht-x, .ht-tab.ht-drag-float .ht-dot { opacity:0; }
-#titlebar .ht-tab.ht-drag-ghost { background:var(--surface); box-shadow:inset 0 0 0 1px var(--border); border-right-color:transparent; }
-#titlebar .ht-tab.ht-drag-ghost .ht-ico, #titlebar .ht-tab.ht-drag-ghost .ht-title, #titlebar .ht-tab.ht-drag-ghost .ht-pin,
-#titlebar .ht-tab.ht-drag-ghost .ht-x, #titlebar .ht-tab.ht-drag-ghost .ht-dot { opacity:.22; }
-#titlebar .ht-tab.ht-drag-ghost::after { display:none; }
 html.ht-drag-cursor, html.ht-drag-cursor * { cursor:grabbing !important; }
 .ht-tab input.ht-rename { flex:1 1 auto; min-width:0; background:var(--input-bg); color:var(--fg3);
   border:1px solid var(--accent); border-radius:var(--r-sm); padding:0 4px; height:19px; font:inherit; }
@@ -346,7 +341,7 @@ html.ht-drag-cursor, html.ht-drag-cursor * { cursor:grabbing !important; }
     if (e.target.closest('.ht-x')) return;
     if (!tabsEl || !T.term || typeof T.term.moveTab !== 'function' || !T.term.tabs[id]) return;
     // 只存 id：按下即激活会触发重绘，节点引用会失效，抓取时按 id 重新定位
-    drag = { phase: 'pending', id, startX: e.clientX, startY: e.clientY, x: e.clientX, dx: 0, from: -1, target: -1, raf: 0 };
+    drag = { phase: 'pending', id, startX: e.clientX, startY: e.clientY, x: e.clientX, from: -1, target: -1, raf: 0 };
     window.addEventListener('mousemove', onDragMove, true);
     window.addEventListener('mouseup', onDragUp, true);
     window.addEventListener('blur', onDragBlur);
@@ -382,9 +377,9 @@ html.ht-drag-cursor, html.ht-drag-cursor * { cursor:grabbing !important; }
     d.rects = rects; d.slots = rest.map(s => rects[s.index]);
     d.groupStart = group[0].index;
     d.width = rects[from].width; d.scrollStart = tabsEl.scrollLeft;
-    d.target = from; d.dx = 0;
+    d.target = from;
     tabsEl.classList.add('ht-drag-live');
-    // 原标签留在原位作半透明幽灵槽，标示「从这里拿起」
+    // 原标签隐藏但保留占位，避免其他标签的布局和滚动范围发生变化。
     el.classList.add('ht-drag-ghost');
     // 悬浮卡片：克隆到 body 上 position:fixed，彻底脱离标签栏 overflow 裁剪，
     // 任何方向/越界拖动都完整可见；pointer-events:none 不拦截命中测试。
@@ -409,13 +404,14 @@ html.ht-drag-cursor, html.ht-drag-cursor * { cursor:grabbing !important; }
 
   function updateDrag() {
     const d = drag; if (!d || d.phase !== 'live') return;
-    d.dx = d.x - d.startX + (tabsEl.scrollLeft - d.scrollStart);
-    const center = d.rects[d.from].left + d.width / 2 + d.dx;
+    // 滚动只影响栏内插入位置；fixed 悬浮层只跟随指针在窗口内的位移。
+    const dx = d.x - d.startX;
+    const center = d.rects[d.from].left + d.width / 2 + dx + (tabsEl.scrollLeft - d.scrollStart);
     let k = 0;
     for (const s of d.slots) { if (center > s.left + s.width / 2) k++; else break; }
     // 组内插入位 k（rest 数组）→ 全列表 moveTab 下标 = 组起点 + k（组在显示序中连续）
     d.target = d.groupStart + k;
-    if (d.float) d.float.style.transform = 'translateX(' + d.dx + 'px) scale(1.03)';
+    if (d.float) d.float.style.transform = 'translateX(' + dx + 'px)';
     const kids = tabsEl.children;
     for (let i = 0; i < kids.length; i++) {
       const n = kids[i];
