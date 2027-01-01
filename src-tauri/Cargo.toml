@@ -1,6 +1,6 @@
 [package]
 name = "hurricane-term"
-version = "1.2.0"
+version = "1.2.1"
 description = "hurricaneTerm — cross-platform Tauri 2 terminal (SSH/Telnet/serial/TCP + SFTP)"
 edition = "2021"
 

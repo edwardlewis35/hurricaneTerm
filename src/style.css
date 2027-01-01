@@ -293,13 +293,6 @@ body.dragging { cursor: col-resize; user-select: none; }
 /* 聚焦窗格描边（Tabby 的 focused pane 提示）：仅分屏时显示，单窗格保持干净 */
 #groups[data-dir="h"] .group.focused,
 #groups[data-dir="v"] .group.focused { box-shadow: inset 0 0 0 1px var(--accent-soft, rgba(62,207,142,.32)); }
-/* 分屏分隔条：静态 1px 线，拖拽/悬停加粗成强调色 */
-#gutter { flex: 0 0 5px; position: relative; cursor: col-resize; z-index: 4; background: transparent; }
-#gutter::before { content: ''; position: absolute; left: 2px; top: 0; bottom: 0; width: 1px; background: var(--border); }
-#gutter:hover::before, body.dragging #gutter::before { left: 1px; width: 3px; border-radius: 2px; background: var(--accent); }
-#groups[data-dir="v"] #gutter { cursor: row-resize; }
-#groups[data-dir="v"] #gutter::before { left: 0; right: 0; top: 2px; bottom: auto; width: auto; height: 1px; }
-#groups[data-dir="v"] #gutter:hover::before, body.dragging #groups[data-dir="v"] #gutter::before { top: 1px; height: 3px; }
 .term-host { flex: 1; position: relative; min-height: 0; }
 .term-wrap { position: absolute; inset: 0; }
 .xterm { padding: 4px 0 4px 6px; }

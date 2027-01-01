@@ -8,6 +8,10 @@ const errors = [], checks = [], calls = [];
 const vc = new VirtualConsole(); vc.on('jsdomError', e => errors.push(e.message));
 const dom = new JSDOM(readFileSync(source + 'index.html', 'utf8'), { runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc });
 const w = dom.window, d = w.document;
+const css = readFileSync(source + 'workspace.css', 'utf8');
+const style = d.createElement('style');
+style.textContent = readFileSync(source + 'style.css', 'utf8') + '\n' + css;
+d.head.append(style);
 let serial = 0, interceptor = null, profiles = false, sftp = false;
 w.WT = {
   s: { theme: 'tabby-dark', fontSize: 13, triggers: [], sessions: [], tooltips: false },
@@ -34,10 +38,19 @@ const check = (name, condition) => { assert.ok(condition, name); checks.push(nam
 const frame = () => new Promise(r => setTimeout(r, 25));
 const pointerClick = el => { el.dispatchEvent(new w.MouseEvent('pointerdown', { bubbles: true })); el.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true })); el.click(); };
 const visible = () => Object.values(TM.tabs).filter(t => t.wrap.style.display !== 'none');
+function checkDivider(vertical) {
+  const gutter = d.querySelector('#gutter');
+  const bar = w.getComputedStyle(gutter);
+  check('Divider spans the split with a 5px drag target (' + (vertical ? 'vertical' : 'horizontal') + ')',
+    !gutter.hidden && bar.display === 'flex' && bar.flexBasis === '5px' &&
+    bar.justifyContent === 'center' && (bar.flexDirection === 'column') === vertical &&
+    bar.cursor === (vertical ? 'row-resize' : 'col-resize'));
+}
 try {
   const first = await TM.create({ name: 'alpha', protocol: 'ssh', host: 'example.test' });
   const second = await TM.create({ name: 'beta' });
   TM.activate(first.id); const pane = await TM.splitActive('right'); await frame();
+  checkDivider(false);
   check('W1 two native PTYs share one top-level tab after split', TM.order.length === 3 && TM.displayOrder().length === 2 && d.querySelectorAll('.ht-tab').length === 2 && first.workspaceId === pane.workspaceId);
   check('W2 pane focus maps to its owning top-level selected tab', TM.active === pane.id && d.querySelector('.ht-tab.ht-active').dataset.id === first.id);
   check('W3 both split panes have named close buttons', d.querySelectorAll('.pane-controls:not([hidden]) .pane-close').length === 2 && d.querySelector('.pane-close').getAttribute('aria-label').includes('alpha'));
@@ -45,6 +58,7 @@ try {
   TM.activate(second.id);
   check('W4 switching top-level tab hides both old panes and divider', visible().length === 1 && visible()[0] === second && TM.groupEl(1).hidden && d.querySelector('#gutter').hidden);
   const secondPane = await TM.splitActive('down'); TM.workspaceState().ratio = 35; TM.renderWorkspace();
+  checkDivider(true);
   check('W5 another tab owns independent split axis and ratio', TM.splitDir === 'v' && TM.groupEl(0).style.flex.includes('35%'));
   TM.activateTab(first.id); await frame();
   check('W6 returning restores first tab axis, ratio and last focused pane', TM.active === pane.id && TM.splitDir === 'h' && TM.groupEl(0).style.flex.includes('64%') && visible().length === 2);
@@ -111,7 +125,11 @@ try {
   check('W23 split menu also toggles closed', !w.TabBar.menuOpen());
   UI.transfers = [{ name: 'a', dir: 'up', done: 1, total: 2 }]; UI.setDockPane('transfer');
   check('W24 transfer count shares dialog title row without a second hidden header', d.querySelector('#dock-title').textContent === '传输1 项' && !d.querySelector('#dock-body .pane-head'));
-  const css = readFileSync(source + 'workspace.css', 'utf8');
+  const rules = [...style.sheet.cssRules];
+  const line = rules.find(rule => rule.selectorText === '#gutter::before');
+  const highlight = rules.find(rule => rule.selectorText?.includes('#gutter:hover::before') && rule.selectorText.includes('body.dragging'));
+  check('Divider is visible at rest and thickens on hover or drag',
+    line?.style.flexBasis === '2px' && highlight?.style.flexBasis === '3px' && highlight.style.background === 'var(--accent)');
   check('W25 divider paints the terminal alpha surface only in its own footprint', /#gutter\s*\{\s*background:\s*var\(--window-term-bg, var\(--term-bg\)\)/.test(css) && !/#groups\s*\{[^}]*background/.test(css));
   check('W26 complete interaction suite has no JavaScript errors', errors.length === 0);
   console.log(`\nRESULT ${checks.length} passed, ${errors.length} JavaScript errors`);

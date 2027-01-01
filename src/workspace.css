@@ -1,6 +1,29 @@
-/* Only the divider paints its footprint; terminal wrappers keep one alpha layer. */
-#gutter { background: var(--window-term-bg, var(--term-bg)); }
-#gutter::before { background: var(--border-solid); }
+/* 分隔线居中显示，两个方向共用固定的 5px 拖动区。 */
+#gutter {
+  background: var(--window-term-bg, var(--term-bg));
+  flex: 0 0 5px;
+  display: flex;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+  z-index: 4;
+  cursor: col-resize;
+}
+#groups[data-dir="v"] #gutter { flex-direction: column; cursor: row-resize; }
+#gutter::before {
+  content: '';
+  flex: 0 0 2px;
+  background: var(--fg2);
+  /* 保留实色细边，防止半透明终端背后的桌面与线条同色。 */
+  box-shadow: 0 0 0 1px var(--term-bg);
+}
+@supports (color: color-mix(in srgb, black, white)) {
+  #gutter::before { background: color-mix(in srgb, var(--fg3) 55%, var(--term-bg)); }
+}
+#gutter:hover::before, body.dragging #gutter::before {
+  flex-basis: 3px;
+  background: var(--accent);
+}
 .pane-controls { height: 26px; min-height: 26px; flex: 0 0 26px; display: flex; align-items: center; gap: 8px; padding: 0 5px 0 10px; background: var(--window-term-bg, var(--term-bg)); color: var(--fg2); user-select: none; }
 .pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .pane-close { display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--fg2); }
